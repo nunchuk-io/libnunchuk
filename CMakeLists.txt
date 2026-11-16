@@ -232,6 +232,7 @@ add_library("${PROJECT_NAME}" STATIC
     src/utils/rfc2440.hpp
     src/utils/coldcard.cpp
     src/utils/krux.cpp
+    src/utils/onekey/qr.cpp
     src/utils/trezor.hpp
     src/utils/trezor.cpp
     src/utils/satochip.hpp
