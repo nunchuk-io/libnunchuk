@@ -226,6 +226,8 @@ add_library("${PROJECT_NAME}" STATIC
     src/certs/cacert_data.cpp
     src/utils/tweetnacl.c
     src/utils/bip388.hpp
+    src/utils/bip138/bip138.cpp
+    src/utils/bip138/bip138.hpp
     src/miniscript/compiler.cpp
     src/miniscript/miniscript.cpp
     src/miniscript/timeline.cpp
