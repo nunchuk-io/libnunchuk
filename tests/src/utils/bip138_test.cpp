@@ -253,3 +253,68 @@ TEST_CASE("bip138 encrypted backups") {
     }
   }
 }
+
+TEST_CASE("bip138 recipient keys") {
+  const char* tpub_a =
+      "tpubDEPBvXvhta3pjVaKokqC3eeMQnszj9ehFaA2zD5nSdkaccwGAizu8jVB2NeSpvmP2P52MBoZvNCixqXRJnTyXx51FQzARR63tjxQSyP3Btw";
+  const char* tpub_b =
+      "tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba";
+  const std::string key_a = std::string("[58b7f8dc/48h/1h/0h/2h]") + tpub_a;
+  const std::string key_b = std::string("[d4ab66f1/48h/1h/1h/2h]") + tpub_b;
+  const std::string x_a =
+      "ebd252ca0877aae09b9d058219682775aa3cbcd049c12f07832f2cf6a3b51708";
+  const std::string x_b =
+      "8b42cd4776376c82791b494155151f56c2d7b471e0c7a526a7ce60dd872e3867";
+
+  for (const auto& entry : Load("recipient_keys.json")) {
+    INFO(entry["description"].get<std::string>());
+    std::vector<std::string> descriptors;
+    for (const auto& descriptor : entry["descriptors"]) {
+      descriptors.push_back(descriptor.get<std::string>());
+    }
+    if (entry["expected_keys"].is_null()) {
+      CHECK_THROWS(bip138::SelectRecipientKeys(descriptors));
+      continue;
+    }
+    const auto selected = bip138::SelectRecipientKeys(descriptors);
+    std::vector<std::string> got;
+    for (const auto& key : selected) got.push_back(Hex(key));
+    std::vector<std::string> expected;
+    for (const auto& key : entry["expected_keys"]) {
+      expected.push_back(key.get<std::string>());
+    }
+    CHECK(got == expected);
+  }
+
+  const auto with_checksum =
+      bip138::SelectRecipientKeys(std::vector<std::string>{
+          std::string("tr(") + tpub_a + "/0/*)#5v8xau"});
+  REQUIRE(with_checksum.size() == 1);
+  CHECK(Hex(with_checksum[0]) == x_a);
+
+  const auto ranged = bip138::SelectRecipientKeys(
+      {}, std::vector<bip138::PolicyKeySet>{{"wpkh(@0/<0;1>/*)", {key_a}}});
+  REQUIRE(ranged.size() == 1);
+  CHECK(Hex(ranged[0]) == x_a);
+
+  const auto wildcard = bip138::SelectRecipientKeys(
+      {}, std::vector<bip138::PolicyKeySet>{{"wpkh(@0/**)", {key_a}}});
+  REQUIRE(wildcard.size() == 1);
+  CHECK(Hex(wildcard[0]) == x_a);
+
+  CHECK_THROWS(bip138::SelectRecipientKeys(
+      {}, std::vector<bip138::PolicyKeySet>{{"pk(@0)", {key_a}}}));
+
+  const auto musig = bip138::SelectRecipientKeys(
+      {}, std::vector<bip138::PolicyKeySet>{
+              {"tr(musig(@0,@1)/<0;1>/*)", {key_a, key_b}}});
+  REQUIRE(musig.size() == 2);
+  CHECK(Hex(musig[0]) == x_b);
+  CHECK(Hex(musig[1]) == x_a);
+
+  const auto exposed = bip138::SelectRecipientKeys(
+      {}, std::vector<bip138::PolicyKeySet>{
+              {"tr(musig(@0,@1)/0/*,pk(@0))", {key_b, key_a}}});
+  REQUIRE(exposed.size() == 1);
+  CHECK(Hex(exposed[0]) == x_a);
+}
