@@ -19,14 +19,17 @@
 
 #include <nunchuk.h>
 
+#include <base58.h>
 #include <crypto/sha256.h>
 #include <util/strencodings.h>
 
 #include <openssl/evp.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <utility>
 
 namespace nunchuk::bip138 {
@@ -827,6 +830,328 @@ std::vector<ContentItem> DecryptBackup(std::span<const uint8_t> backup,
     return DecodePayload(*plain);
   }
   Fail(NunchukException::DECRYPT_FAIL, "BIP138 decryption failed");
+}
+
+namespace {
+
+constexpr int kExtKeySize = 78;
+constexpr int kExtPubOffset = 45;
+
+bool IsTokenChar(char c) {
+  return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+void SkipSpace(std::string_view text, size_t& index) {
+  while (index < text.size() &&
+         std::isspace(static_cast<unsigned char>(text[index]))) {
+    ++index;
+  }
+}
+
+bool XOnlyFromExtKey(std::string_view token, XOnlyKey& out) {
+  std::vector<unsigned char> decoded;
+  if (!DecodeBase58Check(std::string(token), decoded, kExtKeySize) ||
+      decoded.size() != kExtKeySize) {
+    return false;
+  }
+  const unsigned char* pubkey = decoded.data() + kExtPubOffset;
+  if (pubkey[0] != 0x02 && pubkey[0] != 0x03) return false;
+  std::copy(pubkey + 1, pubkey + 1 + kXOnlySize, out.begin());
+  return true;
+}
+
+bool XOnlyFromLiteral(std::string_view token, XOnlyKey& out) {
+  if (!IsHex(token) ||
+      (token.size() != 64 && token.size() != 66 && token.size() != 130)) {
+    return false;
+  }
+  const auto bytes = ParseHex(token);
+  if (token.size() == 64 && bytes.size() == kXOnlySize) {
+    std::copy(bytes.begin(), bytes.end(), out.begin());
+    return true;
+  }
+  if (token.size() == 66 && bytes.size() == 33 &&
+      (bytes[0] == 0x02 || bytes[0] == 0x03)) {
+    std::copy(bytes.begin() + 1, bytes.end(), out.begin());
+    return true;
+  }
+  if (token.size() == 130 && bytes.size() == 65 && bytes[0] == 0x04) {
+    std::copy(bytes.begin() + 1, bytes.begin() + 1 + kXOnlySize, out.begin());
+    return true;
+  }
+  return false;
+}
+
+// Consumes one derivation step. Returns false when the cursor is not on '/'.
+bool ParseStep(std::string_view text, size_t& index) {
+  if (index >= text.size() || text[index] != '/') return false;
+  ++index;
+  if (index >= text.size()) {
+    Fail(NunchukException::INVALID_FORMAT, "truncated BIP138 derivation");
+  }
+  if (text[index] == '*') {
+    ++index;
+    while (index < text.size() && text[index] == '*') ++index;
+    if (index < text.size() && (text[index] == '\'' || text[index] == 'h')) {
+      ++index;
+    }
+    return true;
+  }
+  if (text[index] == '<') {
+    ++index;
+    int parts = 0;
+    while (true) {
+      if (index >= text.size() ||
+          !std::isdigit(static_cast<unsigned char>(text[index]))) {
+        Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 multipath");
+      }
+      while (index < text.size() &&
+             std::isdigit(static_cast<unsigned char>(text[index]))) {
+        ++index;
+      }
+      if (index < text.size() && (text[index] == '\'' || text[index] == 'h')) {
+        ++index;
+      }
+      ++parts;
+      if (index < text.size() && text[index] == ';') {
+        ++index;
+        continue;
+      }
+      if (index < text.size() && text[index] == '>') {
+        ++index;
+        break;
+      }
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 multipath");
+    }
+    if (parts < 2) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 multipath");
+    }
+    return true;
+  }
+  if (!std::isdigit(static_cast<unsigned char>(text[index]))) {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 derivation");
+  }
+  while (index < text.size() &&
+         std::isdigit(static_cast<unsigned char>(text[index]))) {
+    ++index;
+  }
+  if (index < text.size() && (text[index] == '\'' || text[index] == 'h')) {
+    ++index;
+  }
+  return true;
+}
+
+bool ParseTrailing(std::string_view text, size_t& index) {
+  bool any = false;
+  while (ParseStep(text, index)) any = true;
+  return any;
+}
+
+void ParseOrigin(std::string_view text, size_t& index) {
+  if (index >= text.size() || text[index] != '[') {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key origin");
+  }
+  ++index;
+  if (index + 8 > text.size()) {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key origin");
+  }
+  for (int n = 0; n < 8; ++n) {
+    if (!std::isxdigit(static_cast<unsigned char>(text[index + n]))) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key origin");
+    }
+  }
+  index += 8;
+  while (index < text.size() && text[index] == '/') {
+    ++index;
+    if (index >= text.size() ||
+        !std::isdigit(static_cast<unsigned char>(text[index]))) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key origin");
+    }
+    while (index < text.size() &&
+           std::isdigit(static_cast<unsigned char>(text[index]))) {
+      ++index;
+    }
+    if (index < text.size() && (text[index] == '\'' || text[index] == 'h')) {
+      ++index;
+    }
+  }
+  if (index >= text.size() || text[index] != ']') {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key origin");
+  }
+  ++index;
+}
+
+struct SeenKey {
+  XOnlyKey xonly{};
+  bool literal = false;
+  bool trailing = false;
+};
+
+SeenKey ParseKeyToken(std::string_view text, size_t& index) {
+  if (index >= text.size() || !IsTokenChar(text[index])) {
+    Fail(NunchukException::INVALID_FORMAT, "missing BIP138 key");
+  }
+  const size_t begin = index;
+  while (index < text.size() && IsTokenChar(text[index])) ++index;
+  const auto token = text.substr(begin, index - begin);
+  if (index < text.size() && text[index] == '(') {
+    Fail(NunchukException::INVALID_FORMAT, "missing BIP138 key");
+  }
+  SeenKey key;
+  if (XOnlyFromLiteral(token, key.xonly)) {
+    key.literal = true;
+    if (index < text.size() && text[index] == '/') {
+      Fail(NunchukException::INVALID_FORMAT, "literal BIP138 key has a path");
+    }
+    return key;
+  }
+  if (!XOnlyFromExtKey(token, key.xonly)) {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 extended key");
+  }
+  key.trailing = ParseTrailing(text, index);
+  return key;
+}
+
+SeenKey ParseKeyExpression(std::string_view text) {
+  const auto checksum = text.find('#');
+  if (checksum != std::string_view::npos) text = text.substr(0, checksum);
+  size_t index = 0;
+  SkipSpace(text, index);
+  if (index < text.size() && text[index] == '[') ParseOrigin(text, index);
+  SeenKey key = ParseKeyToken(text, index);
+  SkipSpace(text, index);
+  if (index != text.size()) {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key expression");
+  }
+  return key;
+}
+
+void Account(const SeenKey& key, bool in_musig, std::set<XOnlyKey>& candidates,
+             std::set<XOnlyKey>& exposed) {
+  if (key.xonly == kNumsXOnly) return;
+  if (key.literal) {
+    exposed.insert(key.xonly);
+    return;
+  }
+  if (in_musig || key.trailing) candidates.insert(key.xonly);
+  if (!in_musig && !key.trailing) exposed.insert(key.xonly);
+}
+
+bool InMusig(const std::vector<uint8_t>& frames) {
+  return std::find(frames.begin(), frames.end(), uint8_t{1}) != frames.end();
+}
+
+void Scan(std::string_view text, const std::vector<std::string>* keys,
+          std::set<XOnlyKey>& candidates, std::set<XOnlyKey>& exposed) {
+  const auto checksum = text.find('#');
+  if (checksum != std::string_view::npos) text = text.substr(0, checksum);
+  std::vector<uint8_t> frames;
+  size_t index = 0;
+  while (index < text.size()) {
+    const char c = text[index];
+    if (std::isspace(static_cast<unsigned char>(c)) || c == ',' || c == '{' ||
+        c == '}' || c == ':') {
+      ++index;
+      continue;
+    }
+    if (c == ')') {
+      if (frames.empty()) {
+        Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 descriptor");
+      }
+      frames.pop_back();
+      ++index;
+      continue;
+    }
+    if (c == '/') {
+      ParseTrailing(text, index);
+      continue;
+    }
+    if (c == '[') {
+      ParseOrigin(text, index);
+      SeenKey key = ParseKeyToken(text, index);
+      Account(key, InMusig(frames), candidates, exposed);
+      continue;
+    }
+    if (c == '@') {
+      if (keys == nullptr) {
+        Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key placeholder");
+      }
+      ++index;
+      if (index >= text.size() ||
+          !std::isdigit(static_cast<unsigned char>(text[index]))) {
+        Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key placeholder");
+      }
+      size_t slot = 0;
+      int digits = 0;
+      while (index < text.size() &&
+             std::isdigit(static_cast<unsigned char>(text[index]))) {
+        slot = slot * 10 + static_cast<size_t>(text[index] - '0');
+        ++index;
+        if (++digits > 9) {
+          Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key placeholder");
+        }
+      }
+      const bool templated = ParseTrailing(text, index);
+      if (slot >= keys->size()) {
+        Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 key placeholder");
+      }
+      SeenKey key = ParseKeyExpression((*keys)[slot]);
+      key.trailing = key.trailing || templated;
+      Account(key, InMusig(frames), candidates, exposed);
+      continue;
+    }
+    if (!IsTokenChar(c)) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 descriptor");
+    }
+    const size_t begin = index;
+    while (index < text.size() && IsTokenChar(text[index])) ++index;
+    const auto token = text.substr(begin, index - begin);
+    if (index < text.size() && text[index] == '(') {
+      frames.push_back(token == "musig" ? 1 : 0);
+      ++index;
+      continue;
+    }
+    SeenKey key;
+    if (XOnlyFromLiteral(token, key.xonly)) {
+      key.literal = true;
+      if (index < text.size() && text[index] == '/') {
+        Fail(NunchukException::INVALID_FORMAT, "literal BIP138 key has a path");
+      }
+    } else if (XOnlyFromExtKey(token, key.xonly)) {
+      key.trailing = ParseTrailing(text, index);
+    } else if (token.size() >= 80) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 extended key");
+    } else {
+      continue;
+    }
+    Account(key, InMusig(frames), candidates, exposed);
+  }
+  if (!frames.empty()) {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 descriptor");
+  }
+}
+
+}  // namespace
+
+std::vector<XOnlyKey> SelectRecipientKeys(
+    std::span<const std::string> descriptors,
+    std::span<const PolicyKeySet> policies) {
+  std::set<XOnlyKey> candidates;
+  std::set<XOnlyKey> exposed;
+  for (const auto& descriptor : descriptors) {
+    Scan(descriptor, nullptr, candidates, exposed);
+  }
+  for (const auto& policy : policies) {
+    Scan(policy.policy, &policy.keys, candidates, exposed);
+  }
+  std::vector<XOnlyKey> keys;
+  for (const auto& key : candidates) {
+    if (!exposed.contains(key)) keys.push_back(key);
+  }
+  if (keys.empty()) {
+    Fail(NunchukException::INVALID_PARAMETER, "BIP138 backup has no recipient key");
+  }
+  return keys;
 }
 
 }  // namespace nunchuk::bip138
