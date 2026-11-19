@@ -144,6 +144,21 @@ std::vector<uint8_t> EncryptBackup(const EncryptBackupRequest& request);
 std::vector<ContentItem> DecryptBackup(std::span<const uint8_t> backup,
                                        std::span<const uint8_t> key);
 
+// BIP 388 policy: the template indexes keys_info with @0, @1, ...
+struct PolicyKeySet {
+  std::string policy;
+  std::vector<std::string> keys;
+};
+
+// X-only roots that may decrypt every descriptor and policy in one backup.
+// Sorted and unique. A root is eligible when its extended key has a trailing
+// derivation, or it is a musig() participant. Literal keys and bare extended
+// keys outside musig() are not recipients, and they also exclude that x-only
+// root wherever else it appears. Throws when the set is empty.
+std::vector<XOnlyKey> SelectRecipientKeys(
+    std::span<const std::string> descriptors,
+    std::span<const PolicyKeySet> policies = {});
+
 }  // namespace nunchuk::bip138
 
 #endif  // NUNCHUK_BIP138_H
