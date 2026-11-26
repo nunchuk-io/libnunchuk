@@ -95,7 +95,7 @@ OneKeyStep OneKeySession::send(uint16_t type, const json& data) {
     timeout = 10s;
   } else if (type == proto::V2_PING) {
     timeout = transport_ == OneKeyTransport::BLE ? 10s : 1s;
-  } else if (type == proto::INITIALIZE) {
+  } else if (type == proto::GET_FEATURES || type == proto::INITIALIZE) {
     timeout = transport_ == OneKeyTransport::BLE ? 3s : 5s;
   }
   deadline_ = std::chrono::steady_clock::now() + timeout;
@@ -125,14 +125,20 @@ OneKeyStep OneKeySession::sendPublicKey() {
 OneKeyStep OneKeySession::initialize() {
   std::lock_guard<std::mutex> lock(mutex_);
   requireAvailable(false);
-  return startInitialization();
+  return startInitialization(state_ == SessionState::UNINITIALIZED &&
+                             transport_ == OneKeyTransport::BLE);
 }
 
-OneKeyStep OneKeySession::startInitialization() {
+OneKeyStep OneKeySession::startInitialization(bool probe_v1) {
   begin(Command::INITIALIZE);
   state_ = SessionState::UNINITIALIZED;
   clearV2Wallet();
   v2_framer_.reset();
+  if (probe_v1) {
+    protocol_ = Protocol::V1;
+    phase_ = Phase::GET_FEATURES;
+    return send(proto::GET_FEATURES);
+  }
   if (protocol_ == Protocol::V2) {
     v2_phase_ = V2Phase::PROBE;
     return send(proto::V2_PING, {{"message", "protocol-v2-probe"}});
@@ -155,7 +161,12 @@ OneKeyStep OneKeySession::onTimeout() {
   if (chain_ != Utils::GetChain())
     return fail(OneKeyErrorCode::SESSION_LOST,
                 "OneKey session network changed");
+  if (phase_ == Phase::GET_FEATURES) {
+    protocol_ = Protocol::V2;
+    return startInitialization();
+  }
   if (v2_phase_ == V2Phase::PROBE && phase_ != Phase::CANCEL) {
+    // On BLE a sleeping Classic can ignore both probes. Initialize wakes it.
     protocol_ = Protocol::V1;
     if (transport_ == OneKeyTransport::USB) {
       v2_phase_ = V2Phase::RECONNECT;
@@ -332,7 +343,11 @@ OneKeyStep OneKeySession::onData(std::span<const unsigned char> data) {
   if (v2_phase_ == V2Phase::RECONNECT)
     return fail(OneKeyErrorCode::INVALID_STATE,
                 "Reconnect OneKey transport before resuming");
-  if (v2_phase_ == V2Phase::PROBE && phase_ != Phase::CANCEL && !data.empty()) {
+  if (phase_ == Phase::GET_FEATURES && !data.empty()) {
+    phase_ = Phase::GET_FEATURES_REPLY;
+    // Some V2 firmware can report a disabled BLE link before a successful ping.
+    if (data.front() == 0x5a) protocol_ = Protocol::V2;
+  } else if (v2_phase_ == V2Phase::PROBE && phase_ != Phase::CANCEL && !data.empty()) {
     // Even a partial reply rules out retrying a silent probe. The original
     // Pro can answer the ping with a V1-framed failure.
     v2_phase_ = V2Phase::PROBE_REPLY;
@@ -362,6 +377,9 @@ OneKeyStep OneKeySession::onData(std::span<const unsigned char> data) {
 
 OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
   if (v2_phase_ == V2Phase::PROBE_REPLY && protocol_ == Protocol::V1) {
+    // A late BLE GetFeatures response still identifies a V1 device.
+    if (transport_ == OneKeyTransport::BLE && type == proto::FEATURES)
+      return startInitialization();
     if (type != proto::FAILURE)
       return fail(OneKeyErrorCode::INVALID_RESPONSE,
                   "Unexpected OneKey V1 reply to the V2 probe");
@@ -386,6 +404,12 @@ OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
                                 ? response.at("subcode").get<int>()
                                 : code;
     return fail(error, message, device_code);
+  }
+  if (phase_ == Phase::GET_FEATURES_REPLY) {
+    if (protocol_ == Protocol::V1 && type == proto::FEATURES)
+      return startInitialization();
+    return fail(OneKeyErrorCode::INVALID_RESPONSE,
+                "Unexpected OneKey response to GetFeatures");
   }
   if (prompt_ != Prompt::NONE)
     return fail(OneKeyErrorCode::INVALID_RESPONSE,
