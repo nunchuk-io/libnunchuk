@@ -69,6 +69,8 @@ class OneKeySession {
   };
   enum class Phase {
     NONE,
+    GET_FEATURES,
+    GET_FEATURES_REPLY,
     FEATURES,
     XPUB,
     FINGERPRINT,
@@ -103,7 +105,7 @@ class OneKeySession {
   void requireAvailable(bool require_initialized = true) const;
   void begin(Command command);
   void resetCommand();
-  OneKeyStep startInitialization();
+  OneKeyStep startInitialization(bool probe_v1 = false);
   OneKeyStep send(uint16_t type,
                   const nlohmann::json& data = nlohmann::json::object());
   OneKeyStep startPublicKeyRequest(std::vector<uint32_t> path, Phase phase);
