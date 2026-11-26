@@ -17,9 +17,7 @@ class OneKeySession {
  public:
   OneKeySession(
       Chain chain, OneKeyTransport transport,
-      OneKeyProtocol protocol = OneKeyProtocol::AUTO,
-      std::shared_ptr<uint8_t> sequence = std::make_shared<uint8_t>(0),
-      const OneKeyDeviceHints& hints = {});
+      std::shared_ptr<uint8_t> sequence = std::make_shared<uint8_t>(0));
   ~OneKeySession();
   OneKeyStep initialize();
   OneKeyStep onData(std::span<const unsigned char> data);
@@ -53,6 +51,7 @@ class OneKeySession {
   }
 
  private:
+  enum class Protocol { V1, V2 };
   enum class Command {
     NONE,
     INITIALIZE,
@@ -109,12 +108,10 @@ class OneKeySession {
   mutable std::mutex mutex_;
   Chain chain_;
   OneKeyTransport transport_;
-  bool auto_detect_;
   bool response_received_ = false;
-  bool probe_retried_ = false;
   bool awaiting_reconnect_ = false;
   WireFramer framer_;
-  OneKeyProtocol protocol_;
+  Protocol protocol_ = Protocol::V1;
   V2Framer v2_framer_;
   V2Phase v2_phase_ = V2Phase::NONE;
   bool v2_wallet_ready_ = false;

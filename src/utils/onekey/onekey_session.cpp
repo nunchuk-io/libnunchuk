@@ -19,35 +19,11 @@
 namespace nunchuk::onekey {
 using json = nlohmann::json;
 
-namespace {
-OneKeyProtocol InitialProtocol(OneKeyTransport transport,
-                               OneKeyProtocol protocol,
-                               const OneKeyDeviceHints& hints) {
-  if (protocol != OneKeyProtocol::AUTO) return protocol;
-  if (transport == OneKeyTransport::USB) {
-    return hints.usb_product_id == 0x4f4c ? OneKeyProtocol::V2
-                                         : OneKeyProtocol::V1;
-  }
-  auto name = ToLower(hints.device_name);
-  std::erase_if(name, [](char c) {
-    return c == ' ' || c == '\t' || c == '-' || c == '_';
-  });
-  return name.find("pro2") != std::string::npos || name.starts_with("neo") ||
-                 name.starts_with("onekeyneo")
-             ? OneKeyProtocol::V2
-             : OneKeyProtocol::V1;
-}
-}  // namespace
-
 OneKeySession::OneKeySession(Chain chain, OneKeyTransport transport,
-                             OneKeyProtocol protocol,
-                             std::shared_ptr<uint8_t> sequence,
-                             const OneKeyDeviceHints& hints)
+                             std::shared_ptr<uint8_t> sequence)
     : chain_(chain),
       transport_(transport),
-      auto_detect_(protocol == OneKeyProtocol::AUTO),
       framer_(transport),
-      protocol_(InitialProtocol(transport, protocol, hints)),
       v2_framer_(transport, std::move(sequence)) {}
 
 OneKeySession::~OneKeySession() { clearV2Wallet(); }
@@ -107,7 +83,7 @@ void OneKeySession::begin(Command command) {
 OneKeyStep OneKeySession::send(uint16_t type, const json& data) {
   // All wallet operations start with a public key request. Bind the selected
   // wallet before sending it, then keep that binding for the whole operation.
-  if (protocol_ == OneKeyProtocol::V2 && type == proto::GET_PUBLIC_KEY &&
+  if (protocol_ == Protocol::V2 && type == proto::GET_PUBLIC_KEY &&
       !v2_wallet_ready_) {
     v2_pending_type_ = type;
     v2_pending_data_ = data;
@@ -119,12 +95,14 @@ OneKeyStep OneKeySession::send(uint16_t type, const json& data) {
   OneKeyStep step;
   step.type = OneKeyStepType::WRITE;
   step.interaction = interaction_;
-  step.timeout_ms = phase_ == Phase::CANCEL ||
-                            (command_ == Command::INITIALIZE &&
-                             !response_received_)
-                        ? 10000
-                        : 120000;
-  step.writes = protocol_ == OneKeyProtocol::V2
+  if (phase_ == Phase::CANCEL || type == proto::V2_PING) {
+    step.timeout_ms = 10000;
+  } else if (type == proto::INITIALIZE) {
+    step.timeout_ms = transport_ == OneKeyTransport::BLE ? 3000 : 5000;
+  } else {
+    step.timeout_ms = 120000;
+  }
+  step.writes = protocol_ == Protocol::V2
                     ? v2_framer_.encode(type, bytes)
                     : WireFramer::encode(type, bytes);
   if (!bytes.empty()) memory_cleanse(bytes.data(), bytes.size());
@@ -144,7 +122,6 @@ OneKeyStep OneKeySession::initialize() {
   std::lock_guard<std::mutex> lock(mutex_);
   requireAvailable(false);
   response_received_ = false;
-  probe_retried_ = false;
   return startInitialization();
 }
 
@@ -153,7 +130,7 @@ OneKeyStep OneKeySession::startInitialization() {
   initialized_ = false;
   clearV2Wallet();
   v2_framer_.reset();
-  if (protocol_ == OneKeyProtocol::V2) {
+  if (protocol_ == Protocol::V2) {
     v2_phase_ = V2Phase::PROBE;
     return send(proto::V2_PING, {{"message", "protocol-v2-probe"}});
   }
@@ -168,13 +145,10 @@ OneKeyStep OneKeySession::onTimeout() {
   if (chain_ != Utils::GetChain())
     return fail(OneKeyErrorCode::SESSION_LOST,
                 "OneKey session network changed");
-  // Never retry a command after any response bytes, including an incomplete
-  // frame or V2 ACK, or after cancellation. A timeout is not a device error.
-  if (auto_detect_ && command_ == Command::INITIALIZE &&
-      !response_received_ && !probe_retried_ && !reset_required_) {
-    probe_retried_ = true;
-    protocol_ = protocol_ == OneKeyProtocol::V1 ? OneKeyProtocol::V2
-                                               : OneKeyProtocol::V1;
+  // Only a silent V1 initialization can trigger the V2 probe.
+  if (command_ == Command::INITIALIZE && protocol_ == Protocol::V1 &&
+      !response_received_ && !reset_required_) {
+    protocol_ = Protocol::V2;
     if (transport_ == OneKeyTransport::USB) {
       awaiting_reconnect_ = true;
       OneKeyStep step;
@@ -290,7 +264,7 @@ OneKeyStep OneKeySession::providePassphrase(const std::string& passphrase) {
   if (passphrase.size() > 50 || passphrase.find('\0') != std::string::npos) {
     throw std::invalid_argument("OneKey passphrase must be at most 50 bytes");
   }
-  auto step = protocol_ == OneKeyProtocol::V2
+  auto step = protocol_ == Protocol::V2
                   ? send(proto::V2_SESSION_ASK_PASSPHRASE,
                          {{"passphrase", passphrase}, {"on_device", false}})
                   : send(proto::PASSPHRASE_ACK, {{"passphrase", passphrase}});
@@ -310,7 +284,7 @@ OneKeyStep OneKeySession::enterPassphraseOnDevice(bool attach_to_pin) {
   }
   prompt_ = Prompt::NONE;
   on_device_entry_ = true;
-  if (protocol_ == OneKeyProtocol::V2) {
+  if (protocol_ == Protocol::V2) {
     interaction_ = attach_to_pin ? UserInteraction::UNLOCK_DEVICE
                                  : UserInteraction::ENTER_PASSPHRASE;
     return attach_to_pin
@@ -333,7 +307,7 @@ OneKeyStep OneKeySession::cancel() {
   result_.reset();
   framer_.reset();
   reset_required_ = true;
-  return send(protocol_ == OneKeyProtocol::V1 && on_device_entry_
+  return send(protocol_ == Protocol::V1 && on_device_entry_
                   ? proto::INITIALIZE
                   : proto::CANCEL);
 }
@@ -358,8 +332,8 @@ OneKeyStep OneKeySession::onData(std::span<const unsigned char> data) {
                 "OneKey session network changed");
   }
   try {
-    auto message = protocol_ == OneKeyProtocol::V2 ? v2_framer_.receive(data)
-                                                   : framer_.receive(data);
+    auto message = protocol_ == Protocol::V2 ? v2_framer_.receive(data)
+                                             : framer_.receive(data);
     if (!message) {
       OneKeyStep step;
       step.interaction = interaction_;
@@ -382,7 +356,7 @@ OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
     auto error = type == proto::FAILURE && (code == 4 || code == 6)
                      ? OneKeyErrorCode::USER_CANCELLED
                      : OneKeyErrorCode::DEVICE;
-    if (protocol_ == OneKeyProtocol::V2 && code == 5 &&
+    if (protocol_ == Protocol::V2 && code == 5 &&
         ToLower(util::TrimStringView(message)) == "link disabled") {
       error = OneKeyErrorCode::BLE_UNAVAILABLE_WHILE_USB_CONNECTED;
       message = "Your OneKey is connected by USB, which disables Bluetooth. "
@@ -406,10 +380,10 @@ OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
       step.interaction = UserInteraction::UNLOCK_DEVICE;
     return step;
   }
-  if (protocol_ == OneKeyProtocol::V2 && v2_phase_ != V2Phase::NONE)
+  if (protocol_ == Protocol::V2 && v2_phase_ != V2Phase::NONE)
     return handleV2Response(type, response);
   if (type == proto::PIN_MATRIX_REQUEST || type == proto::PASSPHRASE_REQUEST) {
-    if (protocol_ == OneKeyProtocol::V2)
+    if (protocol_ == Protocol::V2)
       return fail(OneKeyErrorCode::SESSION_LOST,
                   "OneKey wallet session changed during the operation");
     if (type == proto::PASSPHRASE_REQUEST &&
