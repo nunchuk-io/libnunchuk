@@ -51,6 +51,7 @@ class OneKeySession {
  private:
   friend class OneKeyManager;
 
+  enum class SessionState { UNINITIALIZED, READY, FAILED };
   enum class Protocol { V1, V2 };
   enum class Command {
     NONE,
@@ -78,11 +79,13 @@ class OneKeySession {
   enum class V2Phase {
     NONE,
     PROBE,
+    PROBE_REPLY,
+    RECONNECT,
     INFO,
     PROTOCOL,
     STATUS,
-    WALLET_STATUS,
     UNLOCK,
+    VERIFY_UNLOCK,
     SELECT,
     SESSION
   };
@@ -98,8 +101,8 @@ class OneKeySession {
   OneKeyStep startInitialization();
   OneKeyStep send(uint16_t type,
                   const nlohmann::json& data = nlohmann::json::object());
-  OneKeyStep requestPublicKey(const std::vector<uint32_t>& path, Phase phase,
-                              bool display = false);
+  OneKeyStep startPublicKeyRequest(std::vector<uint32_t> path, Phase phase);
+  OneKeyStep sendPublicKey();
   OneKeyStep handleResponse(uint16_t type, const nlohmann::json& response);
   OneKeyStep continueWallet();
   OneKeyStep finish(OneKeyValue value);
@@ -109,21 +112,14 @@ class OneKeySession {
   mutable std::mutex mutex_;
   Chain chain_;
   OneKeyTransport transport_;
-  bool response_received_ = false;
-  bool awaiting_reconnect_ = false;
   WireFramer framer_;
   Protocol protocol_ = Protocol::V2;
   V2Framer v2_framer_;
   V2Phase v2_phase_ = V2Phase::NONE;
-  bool v2_wallet_ready_ = false;
-  bool v2_unlock_attempted_ = false;
-  uint16_t v2_pending_type_ = 0;
-  nlohmann::json v2_pending_data_;
-  UserInteraction v2_pending_interaction_ = UserInteraction::NONE;
+  UserInteraction v2_key_interaction_ = UserInteraction::NONE;
   std::string v2_session_id_;
   std::string v2_wallet_address_;
-  bool initialized_ = false;
-  bool reset_required_ = false;
+  SessionState state_ = SessionState::UNINITIALIZED;
   bool on_device_entry_ = false;
   bool attach_pin_available_ = false;
   bool passphrase_required_on_device_ = false;
@@ -132,7 +128,7 @@ class OneKeySession {
   Phase phase_ = Phase::NONE;
   Prompt prompt_ = Prompt::NONE;
   UserInteraction interaction_ = UserInteraction::NONE;
-  std::optional<OneKeyValue> result_;
+  OneKeyValue result_;
   std::vector<uint32_t> path_;
   std::string fingerprint_;
   std::optional<Wallet> wallet_;
