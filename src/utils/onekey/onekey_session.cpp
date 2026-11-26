@@ -17,6 +17,7 @@
 #include "utils/onekey/protobuf.hpp"
 
 namespace nunchuk::onekey {
+using namespace std::chrono_literals;
 using json = nlohmann::json;
 
 OneKeySession::OneKeySession(Chain chain, OneKeyTransport transport)
@@ -53,6 +54,7 @@ void OneKeySession::requireAvailable(bool require_initialized) const {
 }
 
 void OneKeySession::resetCommand() {
+  deadline_.reset();
   command_ = Command::NONE;
   phase_ = Phase::NONE;
   prompt_ = Prompt::NONE;
@@ -84,19 +86,19 @@ OneKeyStep OneKeySession::send(uint16_t type, const json& data) {
   OneKeyStep step;
   step.type = OneKeyStepType::WRITE;
   step.interaction = interaction_;
-  if (phase_ == Phase::CANCEL) {
-    step.timeout_ms = 10000;
-  } else if (type == proto::V2_PING) {
-    step.timeout_ms = transport_ == OneKeyTransport::BLE ? 10000 : 1000;
-  } else if (type == proto::INITIALIZE) {
-    step.timeout_ms = transport_ == OneKeyTransport::BLE ? 3000 : 5000;
-  } else {
-    step.timeout_ms = 120000;
-  }
   step.writes = protocol_ == Protocol::V2
                     ? v2_framer_.encode(type, bytes)
                     : WireFramer::encode(type, bytes);
   if (!bytes.empty()) memory_cleanse(bytes.data(), bytes.size());
+  auto timeout = 120s;
+  if (phase_ == Phase::CANCEL) {
+    timeout = 10s;
+  } else if (type == proto::V2_PING) {
+    timeout = transport_ == OneKeyTransport::BLE ? 10s : 1s;
+  } else if (type == proto::INITIALIZE) {
+    timeout = transport_ == OneKeyTransport::BLE ? 3s : 5s;
+  }
+  deadline_ = std::chrono::steady_clock::now() + timeout;
   return step;
 }
 
@@ -139,6 +141,13 @@ OneKeyStep OneKeySession::startInitialization() {
   return send(proto::INITIALIZE);
 }
 
+std::chrono::milliseconds OneKeySession::remainingTimeout() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!deadline_) return 0ms;
+  const auto remaining = *deadline_ - std::chrono::steady_clock::now();
+  return std::max(0ms, std::chrono::ceil<std::chrono::milliseconds>(remaining));
+}
+
 OneKeyStep OneKeySession::onTimeout() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (command_ == Command::NONE)
@@ -152,7 +161,7 @@ OneKeyStep OneKeySession::onTimeout() {
       v2_phase_ = V2Phase::RECONNECT;
       OneKeyStep step;
       step.type = OneKeyStepType::RECONNECT;
-      step.timeout_ms = 10000;
+      deadline_ = std::chrono::steady_clock::now() + 10s;
       return step;
     }
     return startInitialization();
@@ -405,7 +414,7 @@ OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
     }
     OneKeyStep step;
     step.type = OneKeyStepType::AWAITING_USER;
-    step.timeout_ms = 300000;
+    deadline_ = std::chrono::steady_clock::now() + 5min;
     if (type == proto::PIN_MATRIX_REQUEST) {
       prompt_ = Prompt::PIN;
       step.interaction = UserInteraction::ENTER_PIN;
@@ -611,7 +620,7 @@ OneKeyStep OneKeySession::handleV2Response(uint16_t type,
       prompt_ = Prompt::PASSPHRASE;
       OneKeyStep step;
       step.type = OneKeyStepType::AWAITING_USER;
-      step.timeout_ms = 300000;
+      deadline_ = std::chrono::steady_clock::now() + 5min;
       step.interaction = UserInteraction::ENTER_PASSPHRASE;
       step.on_device_available = true;
       step.attach_pin_available = attach_pin_available_;

@@ -61,9 +61,6 @@ struct OneKeyStep {
   bool on_device_available = false;
   bool on_device_required = false;
   bool attach_pin_available = false;
-  // Arm/replace the operation timer when nonzero, then call onTimeout().
-  // READ_MORE leaves the current deadline unchanged; terminal steps clear it.
-  uint32_t timeout_ms = 0;
 };
 
 struct OneKeyDeviceInfo {
