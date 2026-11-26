@@ -19,14 +19,18 @@
 namespace nunchuk::onekey {
 using json = nlohmann::json;
 
-OneKeySession::OneKeySession(Chain chain, OneKeyTransport transport,
-                             std::shared_ptr<uint8_t> sequence)
+OneKeySession::OneKeySession(Chain chain, OneKeyTransport transport)
     : chain_(chain),
       transport_(transport),
       framer_(transport),
-      v2_framer_(transport, std::move(sequence)) {}
+      v2_framer_(transport) {}
 
 OneKeySession::~OneKeySession() { clearV2Wallet(); }
+
+void OneKeySession::continueSequenceFrom(const OneKeySession& previous) {
+  std::lock_guard<std::mutex> lock(previous.mutex_);
+  v2_framer_.next_sequence_ = previous.v2_framer_.next_sequence_;
+}
 
 void OneKeySession::clearV2Wallet() {
   if (!v2_session_id_.empty())

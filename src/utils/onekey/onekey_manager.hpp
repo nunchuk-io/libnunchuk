@@ -22,7 +22,6 @@ class OneKeyManager {
  private:
   mutable std::mutex mutex_;
   Chain chain_;
-  std::unordered_map<std::string, std::shared_ptr<uint8_t>> sequences_;
   std::unordered_map<std::string, std::unique_ptr<OneKeySession>> sessions_;
 };
 }  // namespace nunchuk::onekey

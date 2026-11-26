@@ -7,7 +7,6 @@
 #ifndef NUNCHUK_ONEKEY_WIRE_FRAMER_HPP
 #define NUNCHUK_ONEKEY_WIRE_FRAMER_HPP
 
-#include <memory>
 #include <optional>
 #include <span>
 #include "utils/onekey/types.hpp"
@@ -42,17 +41,17 @@ class WireFramer {
 class V2Framer {
  public:
   static constexpr size_t MAX_FRAME_SIZE = 4200;
-  explicit V2Framer(
-      OneKeyTransport transport,
-      std::shared_ptr<uint8_t> sequence = std::make_shared<uint8_t>(0));
+  explicit V2Framer(OneKeyTransport transport);
   std::vector<std::vector<unsigned char>> encode(
       uint16_t type, std::span<const unsigned char> data);
   std::optional<WireMessage> receive(std::span<const unsigned char> data);
   void reset();
 
  private:
+  friend class OneKeySession;
+
   uint8_t router_;
-  std::shared_ptr<uint8_t> sequence_;
+  uint8_t next_sequence_ = 1;
   uint8_t pending_sequence_ = 0;
   uint8_t last_response_sequence_ = 0;
   std::vector<unsigned char> buffer_;

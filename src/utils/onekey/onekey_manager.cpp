@@ -13,12 +13,11 @@ OneKeyManager::OneKeyManager(Nunchuk& nunchuk)
 OneKeySession& OneKeyManager::forSession(const std::string& id,
                                          OneKeyTransport transport) {
   std::lock_guard<std::mutex> lock(mutex_);
-  auto& sequence = sequences_[id];
-  if (!sequence) sequence = std::make_shared<uint8_t>(0);
-  auto session = std::make_unique<OneKeySession>(chain_, transport, sequence);
-  auto& result = *session;
-  sessions_[id] = std::move(session);
-  return result;
+  auto session = std::make_unique<OneKeySession>(chain_, transport);
+  auto& current = sessions_[id];
+  if (current) session->continueSequenceFrom(*current);
+  current = std::move(session);
+  return *current;
 }
 
 OneKeySession& OneKeyManager::forSession(const std::string& id) {

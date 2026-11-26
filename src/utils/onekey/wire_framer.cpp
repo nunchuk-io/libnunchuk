@@ -107,12 +107,8 @@ uint8_t Crc8(std::span<const unsigned char> bytes) {
 }
 }  // namespace
 
-V2Framer::V2Framer(OneKeyTransport transport, std::shared_ptr<uint8_t> sequence)
-    : router_(transport == OneKeyTransport::BLE ? 1 : 0),
-      sequence_(std::move(sequence)) {
-  if (!sequence_)
-    throw std::invalid_argument("Missing OneKey Protocol V2 sequence");
-}
+V2Framer::V2Framer(OneKeyTransport transport)
+    : router_(transport == OneKeyTransport::BLE ? 1 : 0) {}
 
 std::vector<std::vector<unsigned char>> V2Framer::encode(
     uint16_t type, std::span<const unsigned char> data) {
@@ -120,7 +116,8 @@ std::vector<std::vector<unsigned char>> V2Framer::encode(
     throw std::invalid_argument(
         "OneKey Protocol V2 message exceeds 4200-byte frame limit");
   const size_t size = data.size() + 10;
-  pending_sequence_ = *sequence_ = *sequence_ == 255 ? 1 : *sequence_ + 1;
+  pending_sequence_ = next_sequence_;
+  next_sequence_ = pending_sequence_ == 255 ? 1 : pending_sequence_ + 1;
   std::vector<unsigned char> frame(size);
   frame[0] = 0x5a;
   frame[1] = size & 0xff;
