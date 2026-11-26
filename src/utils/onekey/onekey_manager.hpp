@@ -16,7 +16,8 @@ class OneKeyManager {
   explicit OneKeyManager(Nunchuk& nunchuk);
   OneKeySession& forSession(const std::string& session_id,
                             OneKeyTransport transport,
-                            OneKeyProtocol protocol = OneKeyProtocol::V1);
+                            OneKeyProtocol protocol = OneKeyProtocol::AUTO,
+                            const OneKeyDeviceHints& hints = {});
   OneKeySession& forSession(const std::string& session_id);
   const OneKeySession& forSession(const std::string& session_id) const;
 
