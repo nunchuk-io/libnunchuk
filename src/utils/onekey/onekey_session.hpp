@@ -15,9 +15,7 @@ namespace nunchuk::onekey {
 
 class OneKeySession {
  public:
-  OneKeySession(
-      Chain chain, OneKeyTransport transport,
-      std::shared_ptr<uint8_t> sequence = std::make_shared<uint8_t>(0));
+  OneKeySession(Chain chain, OneKeyTransport transport);
   ~OneKeySession();
   OneKeyStep initialize();
   OneKeyStep onData(std::span<const unsigned char> data);
@@ -51,6 +49,8 @@ class OneKeySession {
   }
 
  private:
+  friend class OneKeyManager;
+
   enum class Protocol { V1, V2 };
   enum class Command {
     NONE,
@@ -90,6 +90,7 @@ class OneKeySession {
   OneKeyStep handleV2Response(uint16_t type, const nlohmann::json& response);
   OneKeyStep resumeV2Wallet();
   void clearV2Wallet();
+  void continueSequenceFrom(const OneKeySession& previous);
 
   void requireAvailable(bool require_initialized = true) const;
   void begin(Command command);
