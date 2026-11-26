@@ -6,7 +6,9 @@
 #ifndef NUNCHUK_ONEKEY_SESSION_HPP
 #define NUNCHUK_ONEKEY_SESSION_HPP
 
+#include <chrono>
 #include <mutex>
+#include <optional>
 #include <nunchuk.h>
 #include "utils/onekey/psbt.hpp"
 #include "utils/onekey/wire_framer.hpp"
@@ -19,6 +21,9 @@ class OneKeySession {
   ~OneKeySession();
   OneKeyStep initialize();
   OneKeyStep onData(std::span<const unsigned char> data);
+  // Arm the platform timer on WRITE, AWAITING_USER and RECONNECT. A zero
+  // delay is due immediately for an active wait. READ_MORE keeps the timer.
+  std::chrono::milliseconds remainingTimeout() const;
   OneKeyStep onTimeout();
   // After RECONNECT, reopen the transport without replacing the session or
   // calling onDisconnected(), then resume. Discard I/O from the old link.
@@ -120,6 +125,7 @@ class OneKeySession {
   std::string v2_session_id_;
   std::string v2_wallet_address_;
   SessionState state_ = SessionState::UNINITIALIZED;
+  std::optional<std::chrono::steady_clock::time_point> deadline_;
   bool on_device_entry_ = false;
   bool attach_pin_available_ = false;
   bool passphrase_required_on_device_ = false;
