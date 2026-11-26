@@ -16,8 +16,16 @@
 namespace nunchuk::onekey {
 
 enum class OneKeyTransport { USB, BLE };
-enum class OneKeyProtocol { V1, V2 };
-enum class OneKeyStepType { WRITE, READ_MORE, AWAITING_USER, COMPLETE, FAILED };
+enum class OneKeyProtocol { V1, V2, AUTO };
+enum class OneKeyStepType {
+  WRITE, READ_MORE, AWAITING_USER, COMPLETE, FAILED, RECONNECT
+};
+
+// Optional discovery hints. The device response determines the protocol.
+struct OneKeyDeviceHints {
+  std::string device_name;
+  uint16_t usb_product_id = 0;
+};
 enum class UserInteraction {
   NONE,
   UNLOCK_DEVICE,
@@ -41,6 +49,7 @@ enum class OneKeyErrorCode {
   USER_CANCELLED,
   DEVICE,
   BLE_UNAVAILABLE_WHILE_USB_CONNECTED,
+  TIMEOUT,
 };
 
 struct OneKeyError {
@@ -58,6 +67,9 @@ struct OneKeyStep {
   bool on_device_available = false;
   bool on_device_required = false;
   bool attach_pin_available = false;
+  // Arm/replace the operation timer when nonzero, then call onTimeout().
+  // READ_MORE leaves the current deadline unchanged; terminal steps clear it.
+  uint32_t timeout_ms = 0;
 };
 
 struct OneKeyDeviceInfo {

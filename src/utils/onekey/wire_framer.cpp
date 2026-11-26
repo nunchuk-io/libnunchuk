@@ -133,8 +133,10 @@ std::vector<std::vector<unsigned char>> V2Framer::encode(
   frame[8] = type >> 8;
   std::copy(data.begin(), data.end(), frame.begin() + 9);
   frame.back() = Crc8(std::span(frame).first(size - 1));
+  // USB sends a whole frame in one transfer; the OS splits endpoint packets.
+  if (router_ == 0) return {std::move(frame)};
   std::vector<std::vector<unsigned char>> writes;
-  // Both USB and BLE carry the raw frame; no HID marker or padding is added.
+  // BLE carries the raw frame in writes of at most 64 bytes.
   for (size_t offset = 0; offset < size; offset += 64) {
     writes.emplace_back(frame.begin() + offset,
                         frame.begin() + std::min(size, offset + 64));

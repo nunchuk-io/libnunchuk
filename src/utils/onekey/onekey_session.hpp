@@ -17,11 +17,16 @@ class OneKeySession {
  public:
   OneKeySession(
       Chain chain, OneKeyTransport transport,
-      OneKeyProtocol protocol = OneKeyProtocol::V1,
-      std::shared_ptr<uint8_t> sequence = std::make_shared<uint8_t>(0));
+      OneKeyProtocol protocol = OneKeyProtocol::AUTO,
+      std::shared_ptr<uint8_t> sequence = std::make_shared<uint8_t>(0),
+      const OneKeyDeviceHints& hints = {});
   ~OneKeySession();
   OneKeyStep initialize();
   OneKeyStep onData(std::span<const unsigned char> data);
+  OneKeyStep onTimeout();
+  // After RECONNECT, reopen the transport without replacing the session or
+  // calling onDisconnected(), then resume. Discard I/O from the old link.
+  OneKeyStep resume();
   OneKeyStep providePin(const std::string& pin);
   OneKeyStep enterPinOnDevice();
   OneKeyStep providePassphrase(const std::string& passphrase);
@@ -90,6 +95,7 @@ class OneKeySession {
   void requireAvailable(bool require_initialized = true) const;
   void begin(Command command);
   void resetCommand();
+  OneKeyStep startInitialization();
   OneKeyStep send(uint16_t type,
                   const nlohmann::json& data = nlohmann::json::object());
   OneKeyStep requestPublicKey(const std::vector<uint32_t>& path, Phase phase,
@@ -102,6 +108,11 @@ class OneKeySession {
 
   mutable std::mutex mutex_;
   Chain chain_;
+  OneKeyTransport transport_;
+  bool auto_detect_;
+  bool response_received_ = false;
+  bool probe_retried_ = false;
+  bool awaiting_reconnect_ = false;
   WireFramer framer_;
   OneKeyProtocol protocol_;
   V2Framer v2_framer_;

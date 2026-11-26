@@ -19,12 +19,35 @@
 namespace nunchuk::onekey {
 using json = nlohmann::json;
 
+namespace {
+OneKeyProtocol InitialProtocol(OneKeyTransport transport,
+                               OneKeyProtocol protocol,
+                               const OneKeyDeviceHints& hints) {
+  if (protocol != OneKeyProtocol::AUTO) return protocol;
+  if (transport == OneKeyTransport::USB) {
+    return hints.usb_product_id == 0x4f4c ? OneKeyProtocol::V2
+                                         : OneKeyProtocol::V1;
+  }
+  auto name = ToLower(hints.device_name);
+  std::erase_if(name, [](char c) {
+    return c == ' ' || c == '\t' || c == '-' || c == '_';
+  });
+  return name.find("pro2") != std::string::npos || name.starts_with("neo") ||
+                 name.starts_with("onekeyneo")
+             ? OneKeyProtocol::V2
+             : OneKeyProtocol::V1;
+}
+}  // namespace
+
 OneKeySession::OneKeySession(Chain chain, OneKeyTransport transport,
                              OneKeyProtocol protocol,
-                             std::shared_ptr<uint8_t> sequence)
+                             std::shared_ptr<uint8_t> sequence,
+                             const OneKeyDeviceHints& hints)
     : chain_(chain),
+      transport_(transport),
+      auto_detect_(protocol == OneKeyProtocol::AUTO),
       framer_(transport),
-      protocol_(protocol),
+      protocol_(InitialProtocol(transport, protocol, hints)),
       v2_framer_(transport, std::move(sequence)) {}
 
 OneKeySession::~OneKeySession() { clearV2Wallet(); }
@@ -53,6 +76,7 @@ void OneKeySession::resetCommand() {
   phase_ = Phase::NONE;
   prompt_ = Prompt::NONE;
   interaction_ = UserInteraction::NONE;
+  awaiting_reconnect_ = false;
   on_device_entry_ = false;
   attach_pin_available_ = false;
   passphrase_required_on_device_ = false;
@@ -95,6 +119,11 @@ OneKeyStep OneKeySession::send(uint16_t type, const json& data) {
   OneKeyStep step;
   step.type = OneKeyStepType::WRITE;
   step.interaction = interaction_;
+  step.timeout_ms = phase_ == Phase::CANCEL ||
+                            (command_ == Command::INITIALIZE &&
+                             !response_received_)
+                        ? 10000
+                        : 120000;
   step.writes = protocol_ == OneKeyProtocol::V2
                     ? v2_framer_.encode(type, bytes)
                     : WireFramer::encode(type, bytes);
@@ -114,14 +143,61 @@ OneKeyStep OneKeySession::requestPublicKey(const std::vector<uint32_t>& path,
 OneKeyStep OneKeySession::initialize() {
   std::lock_guard<std::mutex> lock(mutex_);
   requireAvailable(false);
+  response_received_ = false;
+  probe_retried_ = false;
+  return startInitialization();
+}
+
+OneKeyStep OneKeySession::startInitialization() {
   begin(Command::INITIALIZE);
   initialized_ = false;
+  clearV2Wallet();
+  v2_framer_.reset();
   if (protocol_ == OneKeyProtocol::V2) {
     v2_phase_ = V2Phase::PROBE;
     return send(proto::V2_PING, {{"message", "protocol-v2-probe"}});
   }
   phase_ = Phase::FEATURES;
   return send(proto::INITIALIZE);
+}
+
+OneKeyStep OneKeySession::onTimeout() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (command_ == Command::NONE)
+    throw std::logic_error("No OneKey command to time out");
+  if (chain_ != Utils::GetChain())
+    return fail(OneKeyErrorCode::SESSION_LOST,
+                "OneKey session network changed");
+  // Never retry a command after any response bytes, including an incomplete
+  // frame or V2 ACK, or after cancellation. A timeout is not a device error.
+  if (auto_detect_ && command_ == Command::INITIALIZE &&
+      !response_received_ && !probe_retried_ && !reset_required_) {
+    probe_retried_ = true;
+    protocol_ = protocol_ == OneKeyProtocol::V1 ? OneKeyProtocol::V2
+                                               : OneKeyProtocol::V1;
+    if (transport_ == OneKeyTransport::USB) {
+      awaiting_reconnect_ = true;
+      OneKeyStep step;
+      step.type = OneKeyStepType::RECONNECT;
+      step.timeout_ms = 10000;
+      return step;
+    }
+    return startInitialization();
+  }
+  return fail(phase_ == Phase::CANCEL ? OneKeyErrorCode::USER_CANCELLED
+                                     : OneKeyErrorCode::TIMEOUT,
+              phase_ == Phase::CANCEL ? "OneKey operation cancelled"
+                                      : "OneKey timed out; reconnect and retry");
+}
+
+OneKeyStep OneKeySession::resume() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reconnect_)
+    throw std::logic_error("OneKey is not waiting for a transport reconnect");
+  if (chain_ != Utils::GetChain())
+    return fail(OneKeyErrorCode::SESSION_LOST,
+                "OneKey session network changed");
+  return startInitialization();
 }
 
 OneKeyStep OneKeySession::getExtendedPublicKey(
@@ -250,6 +326,8 @@ OneKeyStep OneKeySession::cancel() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (command_ == Command::NONE)
     throw std::logic_error("No OneKey command to cancel");
+  if (awaiting_reconnect_)
+    return fail(OneKeyErrorCode::USER_CANCELLED, "OneKey operation cancelled");
   phase_ = Phase::CANCEL;
   prompt_ = Prompt::NONE;
   result_.reset();
@@ -271,6 +349,10 @@ OneKeyStep OneKeySession::onData(std::span<const unsigned char> data) {
   if (command_ == Command::NONE)
     return fail(OneKeyErrorCode::INVALID_STATE,
                 "Unexpected OneKey data without a pending command");
+  if (awaiting_reconnect_)
+    return fail(OneKeyErrorCode::INVALID_STATE,
+                "Reconnect OneKey transport before resuming");
+  if (!data.empty()) response_received_ = true;
   if (chain_ != Utils::GetChain()) {
     return fail(OneKeyErrorCode::SESSION_LOST,
                 "OneKey session network changed");
@@ -339,6 +421,7 @@ OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
     }
     OneKeyStep step;
     step.type = OneKeyStepType::AWAITING_USER;
+    step.timeout_ms = 300000;
     if (type == proto::PIN_MATRIX_REQUEST) {
       prompt_ = Prompt::PIN;
       step.interaction = UserInteraction::ENTER_PIN;
@@ -547,6 +630,7 @@ OneKeyStep OneKeySession::handleV2Response(uint16_t type,
       prompt_ = Prompt::PASSPHRASE;
       OneKeyStep step;
       step.type = OneKeyStepType::AWAITING_USER;
+      step.timeout_ms = 300000;
       step.interaction = UserInteraction::ENTER_PASSPHRASE;
       step.on_device_available = true;
       step.attach_pin_available = attach_pin_available_;
