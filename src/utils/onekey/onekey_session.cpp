@@ -42,9 +42,10 @@ void OneKeySession::clearV2Wallet() {
 void OneKeySession::requireAvailable(bool require_initialized) const {
   if (command_ != Command::NONE)
     throw std::logic_error("OneKey command is already in progress");
-  if (reset_required_)
+  if (state_ == SessionState::FAILED)
     throw std::logic_error("Reconnect OneKey and create a new session");
-  if (require_initialized && (!initialized_ || !device_info_.initialized)) {
+  if (require_initialized &&
+      (state_ != SessionState::READY || !device_info_.initialized)) {
     throw std::logic_error("OneKey device is not initialized");
   }
   if (chain_ != Utils::GetChain())
@@ -56,7 +57,6 @@ void OneKeySession::resetCommand() {
   phase_ = Phase::NONE;
   prompt_ = Prompt::NONE;
   interaction_ = UserInteraction::NONE;
-  awaiting_reconnect_ = false;
   on_device_entry_ = false;
   attach_pin_available_ = false;
   passphrase_required_on_device_ = false;
@@ -71,30 +71,15 @@ void OneKeySession::resetCommand() {
   psbt_.clear();
   framer_.reset();
   v2_phase_ = V2Phase::NONE;
-  v2_wallet_ready_ = false;
-  v2_unlock_attempted_ = false;
-  v2_pending_type_ = 0;
-  v2_pending_data_ = nullptr;
-  v2_pending_interaction_ = UserInteraction::NONE;
 }
 
 void OneKeySession::begin(Command command) {
   resetCommand();
-  result_.reset();
+  result_ = std::monostate{};
   command_ = command;
 }
 
 OneKeyStep OneKeySession::send(uint16_t type, const json& data) {
-  // All wallet operations start with a public key request. Bind the selected
-  // wallet before sending it, then keep that binding for the whole operation.
-  if (protocol_ == Protocol::V2 && type == proto::GET_PUBLIC_KEY &&
-      !v2_wallet_ready_) {
-    v2_pending_type_ = type;
-    v2_pending_data_ = data;
-    v2_pending_interaction_ = interaction_;
-    v2_phase_ = V2Phase::WALLET_STATUS;
-    return send(proto::V2_DEVICE_STATUS_GET);
-  }
   auto bytes = proto::Encode(type, data);
   OneKeyStep step;
   step.type = OneKeyStepType::WRITE;
@@ -115,11 +100,22 @@ OneKeyStep OneKeySession::send(uint16_t type, const json& data) {
   return step;
 }
 
-OneKeyStep OneKeySession::requestPublicKey(const std::vector<uint32_t>& path,
-                                           Phase phase, bool display) {
-  path_ = path;
+OneKeyStep OneKeySession::startPublicKeyRequest(std::vector<uint32_t> path,
+                                                Phase phase) {
+  path_ = std::move(path);
   phase_ = phase;
-  return send(proto::GET_PUBLIC_KEY, {{"address_n", path},
+  if (protocol_ == Protocol::V2) {
+    // Bind the wallet before the first key request of each operation.
+    v2_key_interaction_ = interaction_;
+    v2_phase_ = V2Phase::STATUS;
+    return send(proto::V2_DEVICE_STATUS_GET);
+  }
+  return sendPublicKey();
+}
+
+OneKeyStep OneKeySession::sendPublicKey() {
+  const bool display = interaction_ == UserInteraction::EXPORT_PUBLIC_KEY;
+  return send(proto::GET_PUBLIC_KEY, {{"address_n", path_},
                                       {"coin_name", CoinName(chain_)},
                                       {"show_display", display}});
 }
@@ -127,13 +123,12 @@ OneKeyStep OneKeySession::requestPublicKey(const std::vector<uint32_t>& path,
 OneKeyStep OneKeySession::initialize() {
   std::lock_guard<std::mutex> lock(mutex_);
   requireAvailable(false);
-  response_received_ = false;
   return startInitialization();
 }
 
 OneKeyStep OneKeySession::startInitialization() {
   begin(Command::INITIALIZE);
-  initialized_ = false;
+  state_ = SessionState::UNINITIALIZED;
   clearV2Wallet();
   v2_framer_.reset();
   if (protocol_ == Protocol::V2) {
@@ -151,11 +146,10 @@ OneKeyStep OneKeySession::onTimeout() {
   if (chain_ != Utils::GetChain())
     return fail(OneKeyErrorCode::SESSION_LOST,
                 "OneKey session network changed");
-  if (v2_phase_ == V2Phase::PROBE && protocol_ == Protocol::V2 &&
-      !response_received_ && !reset_required_) {
+  if (v2_phase_ == V2Phase::PROBE && phase_ != Phase::CANCEL) {
     protocol_ = Protocol::V1;
     if (transport_ == OneKeyTransport::USB) {
-      awaiting_reconnect_ = true;
+      v2_phase_ = V2Phase::RECONNECT;
       OneKeyStep step;
       step.type = OneKeyStepType::RECONNECT;
       step.timeout_ms = 10000;
@@ -171,7 +165,7 @@ OneKeyStep OneKeySession::onTimeout() {
 
 OneKeyStep OneKeySession::resume() {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!awaiting_reconnect_)
+  if (v2_phase_ != V2Phase::RECONNECT)
     throw std::logic_error("OneKey is not waiting for a transport reconnect");
   if (chain_ != Utils::GetChain())
     return fail(OneKeyErrorCode::SESSION_LOST,
@@ -183,18 +177,18 @@ OneKeyStep OneKeySession::getExtendedPublicKey(
     const std::string& path, const GetExtendedPublicKeyOptions& options) {
   std::lock_guard<std::mutex> lock(mutex_);
   requireAvailable();
-  const auto keypath = ParseKeypath(path);
+  auto keypath = ParseKeypath(path);
   begin(Command::XPUB);
   interaction_ = options.check_on_device ? UserInteraction::EXPORT_PUBLIC_KEY
                                          : UserInteraction::NONE;
-  return requestPublicKey(keypath, Phase::XPUB, options.check_on_device);
+  return startPublicKeyRequest(std::move(keypath), Phase::XPUB);
 }
 
 OneKeyStep OneKeySession::getMasterFingerprint() {
   std::lock_guard<std::mutex> lock(mutex_);
   requireAvailable();
   begin(Command::FINGERPRINT);
-  return requestPublicKey({0x80000000}, Phase::FINGERPRINT);
+  return startPublicKeyRequest({0x80000000}, Phase::FINGERPRINT);
 }
 
 OneKeyStep OneKeySession::getWalletAddress(
@@ -208,19 +202,19 @@ OneKeyStep OneKeySession::getWalletAddress(
   address_index_ = index;
   address_options_ = options;
   expected_address_ = address;
-  return requestPublicKey({0x80000000}, Phase::FINGERPRINT);
+  return startPublicKeyRequest({0x80000000}, Phase::FINGERPRINT);
 }
 
 OneKeyStep OneKeySession::signMessage(const std::string& path,
                                       const std::string& message) {
   std::lock_guard<std::mutex> lock(mutex_);
   requireAvailable();
-  const auto keypath = ParseKeypath(path);
+  auto keypath = ParseKeypath(path);
   if (message.size() > 1024 * 1024)
     throw std::invalid_argument("OneKey message is too large");
   begin(Command::MESSAGE);
   message_ = message;
-  return requestPublicKey(keypath, Phase::MESSAGE_KEY);
+  return startPublicKeyRequest(std::move(keypath), Phase::MESSAGE_KEY);
 }
 
 OneKeyStep OneKeySession::signPsbt(const Wallet& wallet,
@@ -233,7 +227,7 @@ OneKeyStep OneKeySession::signPsbt(const Wallet& wallet,
   begin(Command::PSBT);
   wallet_ = wallet;
   psbt_ = psbt;
-  return requestPublicKey({0x80000000}, Phase::FINGERPRINT);
+  return startPublicKeyRequest({0x80000000}, Phase::FINGERPRINT);
 }
 
 OneKeyStep OneKeySession::providePin(const std::string& pin) {
@@ -305,13 +299,11 @@ OneKeyStep OneKeySession::cancel() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (command_ == Command::NONE)
     throw std::logic_error("No OneKey command to cancel");
-  if (awaiting_reconnect_)
+  if (v2_phase_ == V2Phase::RECONNECT)
     return fail(OneKeyErrorCode::USER_CANCELLED, "OneKey operation cancelled");
   phase_ = Phase::CANCEL;
   prompt_ = Prompt::NONE;
-  result_.reset();
   framer_.reset();
-  reset_required_ = true;
   return send(protocol_ == Protocol::V1 && on_device_entry_
                   ? proto::INITIALIZE
                   : proto::CANCEL);
@@ -328,16 +320,14 @@ OneKeyStep OneKeySession::onData(std::span<const unsigned char> data) {
   if (command_ == Command::NONE)
     return fail(OneKeyErrorCode::INVALID_STATE,
                 "Unexpected OneKey data without a pending command");
-  if (awaiting_reconnect_)
+  if (v2_phase_ == V2Phase::RECONNECT)
     return fail(OneKeyErrorCode::INVALID_STATE,
                 "Reconnect OneKey transport before resuming");
-  if (!data.empty()) {
-    // The original Pro can answer the V2 ping with a V1-framed failure.
-    // Choose the reader from the first byte, even if the reply is fragmented.
-    if (!response_received_ && v2_phase_ == V2Phase::PROBE &&
-        phase_ != Phase::CANCEL && data.front() == '?')
-      protocol_ = Protocol::V1;
-    response_received_ = true;
+  if (v2_phase_ == V2Phase::PROBE && phase_ != Phase::CANCEL && !data.empty()) {
+    // Even a partial reply rules out retrying a silent probe. The original
+    // Pro can answer the ping with a V1-framed failure.
+    v2_phase_ = V2Phase::PROBE_REPLY;
+    if (data.front() == '?') protocol_ = Protocol::V1;
   }
   if (chain_ != Utils::GetChain()) {
     return fail(OneKeyErrorCode::SESSION_LOST,
@@ -362,7 +352,7 @@ OneKeyStep OneKeySession::onData(std::span<const unsigned char> data) {
 }
 
 OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
-  if (v2_phase_ == V2Phase::PROBE && protocol_ == Protocol::V1) {
+  if (v2_phase_ == V2Phase::PROBE_REPLY && protocol_ == Protocol::V1) {
     if (type != proto::FAILURE)
       return fail(OneKeyErrorCode::INVALID_RESPONSE,
                   "Unexpected OneKey V1 reply to the V2 probe");
@@ -439,7 +429,6 @@ OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
       return fail(OneKeyErrorCode::UNSUPPORTED_DEVICE,
                   "OneKey Pro, Classic or Classic 1S firmware is required");
     }
-    initialized_ = true;
     return finish(InitializeResult{device_info_});
   }
   if (type == proto::PUBLIC_KEY &&
@@ -452,8 +441,9 @@ OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
       if (command_ == Command::FINGERPRINT)
         return finish(GetMasterFingerprintResult{fingerprint_});
       const auto& signer = WalletSigner(*wallet_, fingerprint_);
-      return requestPublicKey(ParseKeypath(signer.get_derivation_path()),
-                              Phase::ACCOUNT_KEY);
+      path_ = ParseKeypath(signer.get_derivation_path());
+      phase_ = Phase::ACCOUNT_KEY;
+      return sendPublicKey();
     }
     if (phase_ == Phase::ACCOUNT_KEY) {
       const auto& signer = WalletSigner(*wallet_, fingerprint_);
@@ -548,7 +538,7 @@ OneKeyStep OneKeySession::resumeV2Wallet() {
 
 OneKeyStep OneKeySession::handleV2Response(uint16_t type,
                                            const json& response) {
-  if (v2_phase_ == V2Phase::PROBE && type == proto::V2_SUCCESS) {
+  if (v2_phase_ == V2Phase::PROBE_REPLY && type == proto::V2_SUCCESS) {
     if (response.at("message") != "protocol-v2-probe")
       return fail(OneKeyErrorCode::INVALID_RESPONSE,
                   "Unexpected OneKey Protocol V2 probe response");
@@ -591,16 +581,14 @@ OneKeyStep OneKeySession::handleV2Response(uint16_t type,
     v2_phase_ = V2Phase::STATUS;
     return send(proto::V2_DEVICE_STATUS_GET);
   }
-  if ((v2_phase_ == V2Phase::STATUS || v2_phase_ == V2Phase::WALLET_STATUS) &&
+  if ((v2_phase_ == V2Phase::STATUS || v2_phase_ == V2Phase::VERIFY_UNLOCK) &&
       type == proto::V2_DEVICE_STATUS) {
     device_info_.initialized = response.at("initialized");
     device_info_.unlocked = response.at("unlocked");
     device_info_.passphrase_protection = response.at("passphrase_protection");
     attach_pin_available_ = response.at("attach_pin_available");
-    if (v2_phase_ == V2Phase::STATUS) {
-      initialized_ = true;
+    if (command_ == Command::INITIALIZE)
       return finish(InitializeResult{device_info_});
-    }
     if (!device_info_.initialized)
       return fail(OneKeyErrorCode::INVALID_STATE,
                   "Set up the wallet on OneKey first");
@@ -610,10 +598,9 @@ OneKeyStep OneKeySession::handleV2Response(uint16_t type,
         v2_session_id_.empty() &&
         response.at("unlocked_by_attach_pin").get<bool>();
     if (!device_info_.unlocked || needs_main_pin) {
-      if (v2_unlock_attempted_)
+      if (v2_phase_ == V2Phase::VERIFY_UNLOCK)
         return fail(OneKeyErrorCode::SESSION_LOST,
                     "OneKey did not enter the main PIN context");
-      v2_unlock_attempted_ = true;
       v2_phase_ = V2Phase::UNLOCK;
       interaction_ = UserInteraction::UNLOCK_DEVICE;
       return send(proto::V2_SESSION_ASK_PIN, {{"type", 2}});
@@ -630,14 +617,11 @@ OneKeyStep OneKeySession::handleV2Response(uint16_t type,
       step.attach_pin_available = attach_pin_available_;
       return step;
     }
-    if (response.at("unlocked_by_attach_pin").get<bool>())
-      return fail(OneKeyErrorCode::SESSION_LOST,
-                  "Unexpected OneKey attached-PIN wallet state");
     return resumeV2Wallet();
   }
   if (v2_phase_ == V2Phase::UNLOCK &&
       (type == proto::V2_SUCCESS || type == proto::V2_SESSION)) {
-    v2_phase_ = V2Phase::WALLET_STATUS;
+    v2_phase_ = V2Phase::VERIFY_UNLOCK;
     return send(proto::V2_DEVICE_STATUS_GET);
   }
   if (v2_phase_ == V2Phase::SELECT && type == proto::V2_SUCCESS)
@@ -652,13 +636,9 @@ OneKeyStep OneKeySession::handleV2Response(uint16_t type,
                   "OneKey returned a different wallet session");
     v2_session_id_ = id;
     v2_wallet_address_ = address;
-    v2_wallet_ready_ = true;
     v2_phase_ = V2Phase::NONE;
-    interaction_ = v2_pending_interaction_;
-    const auto request_type = v2_pending_type_;
-    auto request = std::move(v2_pending_data_);
-    v2_pending_type_ = 0;
-    return send(request_type, request);
+    interaction_ = v2_key_interaction_;
+    return sendPublicKey();
   }
   return fail(OneKeyErrorCode::INVALID_RESPONSE,
               "Unexpected OneKey Protocol V2 response for the pending command");
@@ -694,6 +674,7 @@ OneKeyStep OneKeySession::continueWallet() {
 }
 
 OneKeyStep OneKeySession::finish(OneKeyValue value) {
+  if (command_ == Command::INITIALIZE) state_ = SessionState::READY;
   resetCommand();
   result_ = std::move(value);
   OneKeyStep step;
@@ -704,9 +685,8 @@ OneKeyStep OneKeySession::finish(OneKeyValue value) {
 OneKeyStep OneKeySession::fail(OneKeyErrorCode code, const std::string& message,
                                int device_code) {
   resetCommand();
-  result_.reset();
-  initialized_ = false;
-  reset_required_ = true;
+  result_ = std::monostate{};
+  state_ = SessionState::FAILED;
   clearV2Wallet();
   v2_framer_.reset();
   OneKeyStep step;
@@ -717,7 +697,7 @@ OneKeyStep OneKeySession::fail(OneKeyErrorCode code, const std::string& message,
 
 bool OneKeySession::initialized() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return initialized_;
+  return state_ == SessionState::READY;
 }
 
 OneKeyDeviceInfo OneKeySession::deviceInfo() const {
@@ -727,8 +707,9 @@ OneKeyDeviceInfo OneKeySession::deviceInfo() const {
 
 OneKeyValue OneKeySession::result() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!result_) throw std::logic_error("OneKey operation has not completed");
-  return *result_;
+  if (std::holds_alternative<std::monostate>(result_))
+    throw std::logic_error("OneKey operation has not completed");
+  return result_;
 }
 
 }  // namespace nunchuk::onekey
