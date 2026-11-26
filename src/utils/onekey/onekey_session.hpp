@@ -111,7 +111,7 @@ class OneKeySession {
   bool response_received_ = false;
   bool awaiting_reconnect_ = false;
   WireFramer framer_;
-  Protocol protocol_ = Protocol::V1;
+  Protocol protocol_ = Protocol::V2;
   V2Framer v2_framer_;
   V2Phase v2_phase_ = V2Phase::NONE;
   bool v2_wallet_ready_ = false;

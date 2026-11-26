@@ -95,8 +95,10 @@ OneKeyStep OneKeySession::send(uint16_t type, const json& data) {
   OneKeyStep step;
   step.type = OneKeyStepType::WRITE;
   step.interaction = interaction_;
-  if (phase_ == Phase::CANCEL || type == proto::V2_PING) {
+  if (phase_ == Phase::CANCEL) {
     step.timeout_ms = 10000;
+  } else if (type == proto::V2_PING) {
+    step.timeout_ms = transport_ == OneKeyTransport::BLE ? 10000 : 1000;
   } else if (type == proto::INITIALIZE) {
     step.timeout_ms = transport_ == OneKeyTransport::BLE ? 3000 : 5000;
   } else {
@@ -145,10 +147,9 @@ OneKeyStep OneKeySession::onTimeout() {
   if (chain_ != Utils::GetChain())
     return fail(OneKeyErrorCode::SESSION_LOST,
                 "OneKey session network changed");
-  // Only a silent V1 initialization can trigger the V2 probe.
-  if (command_ == Command::INITIALIZE && protocol_ == Protocol::V1 &&
+  if (v2_phase_ == V2Phase::PROBE && protocol_ == Protocol::V2 &&
       !response_received_ && !reset_required_) {
-    protocol_ = Protocol::V2;
+    protocol_ = Protocol::V1;
     if (transport_ == OneKeyTransport::USB) {
       awaiting_reconnect_ = true;
       OneKeyStep step;
@@ -326,7 +327,14 @@ OneKeyStep OneKeySession::onData(std::span<const unsigned char> data) {
   if (awaiting_reconnect_)
     return fail(OneKeyErrorCode::INVALID_STATE,
                 "Reconnect OneKey transport before resuming");
-  if (!data.empty()) response_received_ = true;
+  if (!data.empty()) {
+    // The original Pro can answer the V2 ping with a V1-framed failure.
+    // Choose the reader from the first byte, even if the reply is fragmented.
+    if (!response_received_ && v2_phase_ == V2Phase::PROBE &&
+        phase_ != Phase::CANCEL && data.front() == '?')
+      protocol_ = Protocol::V1;
+    response_received_ = true;
+  }
   if (chain_ != Utils::GetChain()) {
     return fail(OneKeyErrorCode::SESSION_LOST,
                 "OneKey session network changed");
@@ -350,6 +358,14 @@ OneKeyStep OneKeySession::onData(std::span<const unsigned char> data) {
 }
 
 OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
+  if (v2_phase_ == V2Phase::PROBE && protocol_ == Protocol::V1) {
+    if (type != proto::FAILURE)
+      return fail(OneKeyErrorCode::INVALID_RESPONSE,
+                  "Unexpected OneKey V1 reply to the V2 probe");
+    // The Pro reports an invalid frame header as Failure_FirmwareError.
+    if (response.at("code") == 99 && response.at("message") == "Firmware error")
+      return startInitialization();
+  }
   if (type == proto::V2_FAILURE || type == proto::FAILURE) {
     const int code = response.at("code");
     auto message = response.at("message").get<std::string>();
