@@ -788,21 +788,16 @@ static SatscardSlot ConvertTapProtocolSatscardSlot(
   };
 }
 
-static SatscardSlot MergeSatscardSlot(const SatscardSlot& lhs,
-                                      const SatscardSlot& rhs) {
-  auto ret = SatscardSlot(
-      std::max(lhs.get_index(), rhs.get_index()),
-      std::max(lhs.get_status(), rhs.get_status()),
-      std::max(lhs.get_address(), rhs.get_address()),
-      std::max(lhs.get_privkey(), rhs.get_privkey()),
-      std::max(lhs.get_pubkey(), rhs.get_pubkey()),
-      std::max(lhs.get_chain_code(), rhs.get_chain_code()),
-      std::max(lhs.get_master_privkey(), rhs.get_master_privkey()));
-  ret.set_balance(std::max(lhs.get_balance(), rhs.get_balance()));
-  ret.set_utxos(lhs.get_utxos().size() > rhs.get_utxos().size()
-                    ? lhs.get_utxos()
-                    : rhs.get_utxos());
-  return ret;
+static SatscardSlot MergeSatscardSlot(SatscardSlot card_slot,
+                                      const SatscardSlot& cached) {
+  if (!card_slot.get_address().empty() &&
+      card_slot.get_index() == cached.get_index() &&
+      card_slot.get_address() == cached.get_address()) {
+    card_slot.set_balance(cached.get_balance());
+    card_slot.set_utxos(cached.get_utxos());
+    card_slot.set_confirmed(cached.is_confirmed());
+  }
+  return card_slot;
 }
 
 static SatscardStatus GetSatscardstatus(tap_protocol::Satscard* satscard) {
@@ -971,14 +966,20 @@ SatscardSlot NunchukImpl::UnsealSatscard(tap_protocol::Satscard* satscard,
                                          const std::string& cvc,
                                          const SatscardSlot& slot) {
   try {
-    auto unsealed_slot = ConvertTapProtocolSatscardSlot(satscard->Unseal(cvc));
-    return MergeSatscardSlot(unsealed_slot, slot);
+    return MergeSatscardSlot(
+        ConvertTapProtocolSatscardSlot(satscard->Unseal(cvc)), slot);
   } catch (tap_protocol::TapProtoException& te) {
     throw TapProtocolException(te);
   }
 }
 
 SatscardSlot NunchukImpl::FetchSatscardSlotUTXOs(const SatscardSlot& slot) {
+  if (slot.get_address().empty()) {
+    throw TapProtocolException(
+        TapProtocolException::INVALID_STATE,
+        "Cannot check the slot balance without a verified address. "
+        "For a sealed legacy SATSCARD, unseal the slot first.");
+  }
   auto utxos = synchronizer_->ListUnspent(slot.get_address());
   Amount balance = 0;
   bool unconfirmed = false;
@@ -1001,9 +1002,9 @@ SatscardSlot NunchukImpl::GetSatscardSlotKey(tap_protocol::Satscard* satscard,
                                              const std::string& cvc,
                                              const SatscardSlot& slot) {
   try {
-    auto slot_key = ConvertTapProtocolSatscardSlot(
-        satscard->GetSlot(slot.get_index(), cvc));
-    return MergeSatscardSlot(slot_key, slot);
+    return MergeSatscardSlot(ConvertTapProtocolSatscardSlot(
+                                 satscard->GetSlot(slot.get_index(), cvc)),
+                             slot);
   } catch (tap_protocol::TapProtoException& te) {
     throw TapProtocolException(te);
   }
