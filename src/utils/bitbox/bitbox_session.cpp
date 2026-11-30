@@ -974,6 +974,9 @@ BitBoxStep BitBoxSession::handleCommandResponse(
           if (next.index >= prepared_psbt.inputs.size()) {
             throw std::invalid_argument("BitBox requested an invalid PSBT input");
           }
+          if (prepared_psbt.signed_inputs.at(next.index)) {
+            throw std::invalid_argument("BitBox PSBT input already signed");
+          }
           auto input = prepared_psbt.inputs[next.index];
           const bool anti_klepto =
               context->second_pass &&

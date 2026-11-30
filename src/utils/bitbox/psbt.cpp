@@ -445,6 +445,7 @@ PreparedPsbt PreparePsbt(const std::string& encoded, const Wallet& wallet,
     }
     result.outputs.push_back(std::move(output));
   }
+  result.signed_inputs.resize(result.inputs.size(), false);
   return result;
 }
 
@@ -487,6 +488,9 @@ proto::PreviousTransactionOutput PreviousTransactionOutput(
 
 void ApplyPsbtSignature(PreparedPsbt& prepared, size_t input_index,
                         std::span<const unsigned char> signature) {
+  if (prepared.signed_inputs.at(input_index)) {
+    throw std::invalid_argument("BitBox PSBT input already signed");
+  }
   auto& input = prepared.psbt.inputs.at(input_index);
   const auto& key = prepared.keys.at(input_index);
   if (signature.size() != 64) {
@@ -520,9 +524,14 @@ void ApplyPsbtSignature(PreparedPsbt& prepared, size_t input_index,
           std::vector<unsigned char>(signature.begin(), signature.end());
       break;
   }
+  prepared.signed_inputs[input_index] = true;
 }
 
 SignPsbtResult FinishPsbt(const PreparedPsbt& prepared) {
+  if (std::find(prepared.signed_inputs.begin(), prepared.signed_inputs.end(),
+                false) != prepared.signed_inputs.end()) {
+    throw std::invalid_argument("BitBox PSBT input signature is missing");
+  }
   return {EncodePsbt(prepared.psbt)};
 }
 
