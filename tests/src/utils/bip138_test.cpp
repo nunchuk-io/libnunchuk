@@ -318,3 +318,73 @@ TEST_CASE("bip138 recipient keys") {
   REQUIRE(exposed.size() == 1);
   CHECK(Hex(exposed[0]) == x_a);
 }
+
+TEST_CASE("bip138 wallet documents") {
+  const std::string x_b =
+      "8b42cd4776376c82791b494155151f56c2d7b471e0c7a526a7ce60dd872e3867";
+  for (const auto& entry : Load("bip380_descriptor_backup.json")) {
+    INFO(entry["description"].get<std::string>());
+    const auto text = entry["document"].dump();
+    if (!entry["valid"].get<bool>()) {
+      CHECK_THROWS(bip138::ParseDescriptorBackup(text));
+      continue;
+    }
+    const auto parsed = bip138::ParseDescriptorBackup(text);
+    CHECK(bip138::ParseDescriptorBackup(bip138::EncodeDescriptorBackup(parsed)) ==
+          parsed);
+    REQUIRE(!parsed.sets.empty());
+    const auto recipients = bip138::SelectRecipientKeys(
+        std::vector<std::string>{parsed.sets[0].descriptor});
+    REQUIRE(recipients.size() == 1);
+    CHECK(Hex(recipients[0]) == x_b);
+  }
+
+  for (const auto& entry : Load("bip388.json")) {
+    INFO(entry["description"].get<std::string>());
+    const auto text = entry["document"].dump();
+    if (!entry["valid"].get<bool>()) {
+      CHECK_THROWS(bip138::ParsePolicyBackup(text));
+      continue;
+    }
+    const auto parsed = bip138::ParsePolicyBackup(text);
+    CHECK(bip138::ParsePolicyBackup(bip138::EncodePolicyBackup(parsed)) ==
+          parsed);
+    for (const auto& set : parsed.sets) {
+      CHECK(bip138::SelectRecipientKeys(
+                {}, std::vector<bip138::PolicyKeySet>{{set.policy, set.keys}})
+                .size() == set.keys.size());
+    }
+  }
+
+  CHECK_THROWS(bip138::ParseDescriptorBackup(
+      R"doc({"version":1,"descriptor_sets":[{"descriptor":"wpkh([d34db33f/84h/1h/0h]tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba/<0;1>/*)","change_descriptor":"wpkh([d34db33f/84h/1h/0h]tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba/1/*)"}]})doc"));
+  CHECK_THROWS(bip138::ParseDescriptorBackup(
+      "wpkh([d34db33f/84h/1h/0h]tprvDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba/0/*)"));
+
+  const std::string descriptor =
+      "wpkh([d34db33f/84h/1h/0h]tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba/<0;1>/*)#check";
+  const std::string key =
+      "[d34db33f/84h/1h/0h]tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba";
+  const auto backup = bip138::AccountBackup(
+      descriptor, {"wpkh(@0/**)#deadbeef", {key}}, 1710000000, true);
+  REQUIRE(backup.descriptors.sets.size() == 1);
+  CHECK(backup.descriptors.sets[0].descriptor == descriptor);
+  CHECK(backup.descriptors.sets[0].birth_time == 1710000000);
+  CHECK(backup.descriptors.sets[0].archived == true);
+  REQUIRE(backup.policies.sets.size() == 1);
+  CHECK(backup.policies.sets[0].policy == "wpkh(@0/**)");
+  CHECK(backup.policies.sets[0].keys == std::vector<std::string>{key});
+
+  const auto items = bip138::EncodeWalletBackup(backup);
+  REQUIRE(items.size() == 2);
+  CHECK(items[0].type.bip_number() == bip138::kBip380);
+  CHECK(items[1].type.bip_number() == bip138::kBip388);
+  const auto payload = bip138::EncodePayload(items);
+  CHECK(bip138::ParseWalletBackup(bip138::DecodePayload(payload)) == backup);
+  const auto recipients = bip138::SelectRecipientKeys(
+      std::vector<std::string>{backup.descriptors.sets[0].descriptor},
+      std::vector<bip138::PolicyKeySet>{
+          {backup.policies.sets[0].policy, backup.policies.sets[0].keys}});
+  REQUIRE(recipients.size() == 1);
+  CHECK(Hex(recipients[0]) == x_b);
+}
