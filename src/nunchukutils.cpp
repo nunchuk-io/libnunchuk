@@ -305,8 +305,20 @@ std::pair<int, int> Utils::GetGuestWalletSignerCount(
   int signers = 0;
   for (Chain chain :
        {Chain::MAIN, Chain::TESTNET, Chain::SIGNET, Chain::REGTEST}) {
-    wallets += static_cast<int>(storage.ListWallets(chain).size());
-    signers += static_cast<int>(storage.ListMasterSigners(chain).size());
+    for (const auto& wallet_id : storage.ListWallets(chain)) {
+      try {
+        auto wallet = storage.GetWallet(chain, wallet_id, false, true, false);
+        if (wallet.get_id() == wallet_id) ++wallets;
+      } catch (...) {
+      }
+    }
+    for (const auto& id : storage.ListMasterSigners(chain)) {
+      if (!storage.IsMasterSigner(chain, id)) continue;
+      if (storage.GetMasterSigner(chain, id).is_visible()) ++signers;
+    }
+    for (const auto& signer : storage.GetRemoteSigners(chain)) {
+      if (signer.is_visible()) ++signers;
+    }
   }
   return {wallets, signers};
 }
