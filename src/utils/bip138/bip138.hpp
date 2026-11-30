@@ -24,7 +24,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+namespace nunchuk {
+class Wallet;
+}
 
 namespace nunchuk::bip138 {
 
@@ -36,6 +41,8 @@ inline constexpr size_t kNonceSize = 12;
 inline constexpr size_t kTagSize = 16;
 inline constexpr uint8_t kContentEnd = 0x00;
 inline constexpr uint8_t kContentBip = 0x01;
+inline constexpr uint16_t kBip380 = 380;
+inline constexpr uint16_t kBip388 = 388;
 inline constexpr uint8_t kContentVendor = 0x02;
 inline constexpr uint8_t kContentString = 0x03;
 inline constexpr uint32_t kHardenedBit = 0x80000000u;
@@ -158,6 +165,65 @@ struct PolicyKeySet {
 std::vector<XOnlyKey> SelectRecipientKeys(
     std::span<const std::string> descriptors,
     std::span<const PolicyKeySet> policies = {});
+
+// One BIP 380 descriptor set. A multipath descriptor covers receive and change,
+// so change_descriptor is only used when descriptor has no `/<...>` expression.
+struct DescriptorSet {
+  std::string descriptor;
+  std::optional<std::string> change_descriptor;
+  std::optional<bool> archived;
+  std::optional<std::pair<uint32_t, uint32_t>> range;
+  std::optional<int64_t> birth_time;
+
+  bool operator==(const DescriptorSet&) const = default;
+};
+
+struct DescriptorBackup {
+  std::vector<DescriptorSet> sets;
+
+  bool operator==(const DescriptorBackup&) const = default;
+};
+
+// One BIP 388 policy. keys are `[fingerprint/path]xpub` items, without a child step.
+struct PolicySet {
+  std::string policy;
+  std::vector<std::string> keys;
+  std::optional<bool> archived;
+  std::optional<std::pair<uint32_t, uint32_t>> range;
+  std::optional<int64_t> birth_time;
+
+  bool operator==(const PolicySet&) const = default;
+};
+
+struct PolicyBackup {
+  std::vector<PolicySet> sets;
+
+  bool operator==(const PolicyBackup&) const = default;
+};
+
+struct WalletBackup {
+  DescriptorBackup descriptors;
+  PolicyBackup policies;
+
+  bool operator==(const WalletBackup&) const = default;
+};
+
+std::string EncodeDescriptorBackup(const DescriptorBackup& backup);
+DescriptorBackup ParseDescriptorBackup(std::string_view text);
+std::string EncodePolicyBackup(const PolicyBackup& backup);
+PolicyBackup ParsePolicyBackup(std::string_view text);
+
+// Descriptor item first, then the policy item.
+std::vector<ContentItem> EncodeWalletBackup(const WalletBackup& backup);
+WalletBackup ParseWalletBackup(std::span<const ContentItem> items);
+
+// One account: a checksummed multipath descriptor plus a BIP 388 policy.
+// birth_time 0 is omitted. The policy checksum, if present, is removed.
+WalletBackup AccountBackup(std::string descriptor, PolicyKeySet policy,
+                           int64_t birth_time = 0, bool archived = false);
+
+// BIP 380 uses DescriptorPath::EXTERNAL_INTERNAL. BIP 388 uses GetBip388Policy.
+std::vector<ContentItem> BackupDocuments(const ::nunchuk::Wallet& wallet);
 
 }  // namespace nunchuk::bip138
 

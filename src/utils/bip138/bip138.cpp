@@ -22,6 +22,7 @@
 #include <base58.h>
 #include <crypto/sha256.h>
 #include <util/strencodings.h>
+#include <utils/json.hpp>
 
 #include <openssl/evp.h>
 
@@ -1152,6 +1153,427 @@ std::vector<XOnlyKey> SelectRecipientKeys(
     Fail(NunchukException::INVALID_PARAMETER, "BIP138 backup has no recipient key");
   }
   return keys;
+}
+
+namespace {
+
+using json = nlohmann::json;
+
+constexpr std::string_view kPrivateMarks[] = {
+    "xprv", "yprv", "zprv", "tprv", "uprv", "vprv",
+    "Yprv", "Zprv", "Uprv", "Vprv"};
+
+bool IsBase58Char(char c) {
+  if (!std::isalnum(static_cast<unsigned char>(c))) return false;
+  return c != '0' && c != 'I' && c != 'O' && c != 'l';
+}
+
+bool HasPrivateExtendedKey(std::string_view text) {
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (i > 0 && IsBase58Char(text[i - 1])) continue;
+    const auto rest = text.substr(i);
+    for (const auto mark : kPrivateMarks) {
+      if (rest.starts_with(mark)) return true;
+    }
+  }
+  return false;
+}
+
+bool IsExtendedKeyInfo(std::string_view text) {
+  size_t index = 0;
+  while (index < text.size() &&
+         std::isspace(static_cast<unsigned char>(text[index]))) {
+    ++index;
+  }
+  if (index < text.size() && text[index] == '[') {
+    ++index;
+    if (index + 8 > text.size()) return false;
+    for (int n = 0; n < 8; ++n) {
+      if (!std::isxdigit(static_cast<unsigned char>(text[index + n]))) {
+        return false;
+      }
+    }
+    index += 8;
+    while (index < text.size() && text[index] == '/') {
+      ++index;
+      if (index >= text.size() ||
+          !std::isdigit(static_cast<unsigned char>(text[index]))) {
+        return false;
+      }
+      while (index < text.size() &&
+             std::isdigit(static_cast<unsigned char>(text[index]))) {
+        ++index;
+      }
+      if (index < text.size() && (text[index] == '\'' || text[index] == 'h')) {
+        ++index;
+      }
+    }
+    if (index >= text.size() || text[index] != ']') return false;
+    ++index;
+  }
+  while (index < text.size() &&
+         std::isspace(static_cast<unsigned char>(text[index]))) {
+    ++index;
+  }
+  if (index >= text.size() || text.find('/', index) != std::string_view::npos) {
+    return false;
+  }
+  XOnlyKey ignored{};
+  return XOnlyFromExtKey(text.substr(index), ignored);
+}
+
+bool HasMultipath(std::string_view descriptor) {
+  return descriptor.find("/<") != std::string_view::npos;
+}
+
+std::string StripChecksum(std::string text) {
+  const auto mark = text.rfind('#');
+  if (mark == std::string::npos) return text;
+  return text.substr(0, mark);
+}
+
+json ParseJson(std::string_view text) {
+  try {
+    return json::parse(std::string(text));
+  } catch (const json::exception&) {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 JSON document");
+  }
+}
+
+int64_t RequireInteger(const json& value, const char* name) {
+  if (!value.is_number_integer()) {
+    Fail(NunchukException::INVALID_FORMAT, name);
+  }
+  return value.get<int64_t>();
+}
+
+void ReadMeta(const json& value, std::optional<bool>& archived,
+              std::optional<std::pair<uint32_t, uint32_t>>& range,
+              std::optional<int64_t>& birth_time) {
+  if (value.contains("archived") && !value["archived"].is_null()) {
+    if (!value["archived"].is_boolean()) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 archived flag");
+    }
+    archived = value["archived"].get<bool>();
+  }
+  if (value.contains("birth_time") && !value["birth_time"].is_null()) {
+    const auto stamp = RequireInteger(value["birth_time"], "invalid BIP138 birth time");
+    if (stamp < 0) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 birth time");
+    }
+    birth_time = stamp;
+  }
+  if (value.contains("range") && !value["range"].is_null()) {
+    const auto& bounds = value["range"];
+    if (!bounds.is_array() || bounds.size() != 2) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 derivation range");
+    }
+    const auto start = RequireInteger(bounds[0], "invalid BIP138 derivation range");
+    const auto end = RequireInteger(bounds[1], "invalid BIP138 derivation range");
+    if (start < 0 || end < 0 || start > 0x7fffffff || end > 0x7fffffff ||
+        start > end) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP138 derivation range");
+    }
+    range = {static_cast<uint32_t>(start), static_cast<uint32_t>(end)};
+  }
+}
+
+template <typename Set>
+void WriteMeta(json& object, const Set& set) {
+  if (set.archived) object["archived"] = *set.archived;
+  if (set.birth_time) object["birth_time"] = *set.birth_time;
+  if (set.range) {
+    object["range"] = json::array({set.range->first, set.range->second});
+  }
+}
+
+void RejectPrivateKey(std::string_view text) {
+  if (HasPrivateExtendedKey(text)) {
+    Fail(NunchukException::INVALID_PARAMETER,
+         "BIP138 document contains a private key");
+  }
+}
+
+void ValidateDescriptor(const DescriptorSet& set) {
+  if (set.descriptor.empty()) {
+    Fail(NunchukException::INVALID_FORMAT, "missing BIP380 descriptor");
+  }
+  RejectPrivateKey(set.descriptor);
+  if (set.change_descriptor) {
+    if (set.change_descriptor->empty()) {
+      Fail(NunchukException::INVALID_FORMAT, "missing BIP380 change descriptor");
+    }
+    RejectPrivateKey(*set.change_descriptor);
+    if (HasMultipath(set.descriptor)) {
+      Fail(NunchukException::INVALID_FORMAT,
+           "multipath BIP380 descriptor cannot have a change descriptor");
+    }
+  }
+}
+
+void CheckPlaceholders(std::string_view policy, size_t key_count) {
+  bool any = false;
+  for (size_t i = 0; i < policy.size(); ++i) {
+    if (policy[i] != '@') continue;
+    const size_t number = i + 1;
+    if (number >= policy.size() ||
+        !std::isdigit(static_cast<unsigned char>(policy[number]))) {
+      continue;
+    }
+    if (policy[number] == '0' && number + 1 < policy.size() &&
+        std::isdigit(static_cast<unsigned char>(policy[number + 1]))) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP388 key placeholder");
+    }
+    size_t index = 0;
+    size_t cursor = number;
+    int digits = 0;
+    while (cursor < policy.size() &&
+           std::isdigit(static_cast<unsigned char>(policy[cursor]))) {
+      if (++digits > 9) {
+        Fail(NunchukException::INVALID_FORMAT, "invalid BIP388 key placeholder");
+      }
+      index = index * 10 + static_cast<size_t>(policy[cursor] - '0');
+      ++cursor;
+      if (index >= key_count) {
+        Fail(NunchukException::INVALID_FORMAT, "BIP388 key placeholder is out of range");
+      }
+    }
+    any = true;
+    i = cursor - 1;
+  }
+  if (!any) {
+    Fail(NunchukException::INVALID_FORMAT, "BIP388 policy has no key placeholder");
+  }
+}
+
+void ValidatePolicy(const PolicySet& set) {
+  if (set.policy.empty() || set.keys.empty()) {
+    Fail(NunchukException::INVALID_FORMAT, "incomplete BIP388 policy");
+  }
+  RejectPrivateKey(set.policy);
+  for (const auto& key : set.keys) {
+    RejectPrivateKey(key);
+    if (!IsExtendedKeyInfo(key)) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP388 key");
+    }
+  }
+  CheckPlaceholders(set.policy, set.keys.size());
+}
+
+std::string AsText(std::string_view text) {
+  if (text.find('\0') != std::string_view::npos ||
+      !IsUtf8({reinterpret_cast<const uint8_t*>(text.data()), text.size()})) {
+    Fail(NunchukException::INVALID_FORMAT, "BIP138 document is not UTF-8");
+  }
+  return std::string(text);
+}
+
+ContentItem Content(uint16_t bip, std::string text) {
+  ContentItem item;
+  item.type = ContentType::Bip(bip);
+  item.content.assign(text.begin(), text.end());
+  return item;
+}
+
+std::string ItemText(const ContentItem& item) {
+  if (!IsUtf8(item.content)) {
+    Fail(NunchukException::INVALID_FORMAT, "BIP138 document is not UTF-8");
+  }
+  return std::string(item.content.begin(), item.content.end());
+}
+
+}  // namespace
+
+std::string EncodeDescriptorBackup(const DescriptorBackup& backup) {
+  if (backup.sets.empty()) {
+    Fail(NunchukException::INVALID_FORMAT, "empty BIP380 descriptor backup");
+  }
+  for (const auto& set : backup.sets) ValidateDescriptor(set);
+  if (backup.sets.size() == 1 && !backup.sets[0].change_descriptor &&
+      !backup.sets[0].archived && !backup.sets[0].range &&
+      !backup.sets[0].birth_time) {
+    return backup.sets[0].descriptor;
+  }
+  json sets = json::array();
+  for (const auto& set : backup.sets) {
+    json item = json::object();
+    WriteMeta(item, set);
+    item["descriptor"] = set.descriptor;
+    if (set.change_descriptor) item["change_descriptor"] = *set.change_descriptor;
+    sets.push_back(std::move(item));
+  }
+  json document = json::object();
+  document["version"] = 1;
+  document["descriptor_sets"] = std::move(sets);
+  return document.dump();
+}
+
+DescriptorBackup ParseDescriptorBackup(std::string_view text) {
+  const std::string document = AsText(text);
+  size_t start = 0;
+  while (start < document.size() &&
+         std::isspace(static_cast<unsigned char>(document[start]))) {
+    ++start;
+  }
+  if (start == document.size()) {
+    Fail(NunchukException::INVALID_FORMAT, "empty BIP380 descriptor backup");
+  }
+  DescriptorBackup backup;
+  if (document[start] != '{') {
+    DescriptorSet set;
+    set.descriptor = document.substr(start);
+    while (!set.descriptor.empty() &&
+           std::isspace(static_cast<unsigned char>(set.descriptor.back()))) {
+      set.descriptor.pop_back();
+    }
+    ValidateDescriptor(set);
+    backup.sets.push_back(std::move(set));
+    return backup;
+  }
+  const json parsed = ParseJson(document);
+  if (!parsed.is_object() || !parsed.contains("version") ||
+      RequireInteger(parsed["version"], "invalid BIP380 version") != 1 ||
+      !parsed.contains("descriptor_sets") ||
+      !parsed["descriptor_sets"].is_array() ||
+      parsed["descriptor_sets"].empty()) {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP380 descriptor backup");
+  }
+  for (const auto& item : parsed["descriptor_sets"]) {
+    if (!item.is_object() || !item.contains("descriptor") ||
+        !item["descriptor"].is_string()) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP380 descriptor set");
+    }
+    DescriptorSet set;
+    set.descriptor = item["descriptor"].get<std::string>();
+    if (item.contains("change_descriptor") &&
+        !item["change_descriptor"].is_null()) {
+      if (!item["change_descriptor"].is_string()) {
+        Fail(NunchukException::INVALID_FORMAT, "invalid BIP380 change descriptor");
+      }
+      set.change_descriptor = item["change_descriptor"].get<std::string>();
+    }
+    ReadMeta(item, set.archived, set.range, set.birth_time);
+    ValidateDescriptor(set);
+    backup.sets.push_back(std::move(set));
+  }
+  return backup;
+}
+
+std::string EncodePolicyBackup(const PolicyBackup& backup) {
+  if (backup.sets.empty()) {
+    Fail(NunchukException::INVALID_FORMAT, "empty BIP388 policy backup");
+  }
+  for (const auto& set : backup.sets) ValidatePolicy(set);
+  const auto& only = backup.sets[0];
+  if (backup.sets.size() == 1 && !only.archived && !only.range &&
+      !only.birth_time) {
+    json document = json::object();
+    document["keys"] = only.keys;
+    document["policy"] = only.policy;
+    return document.dump();
+  }
+  json sets = json::array();
+  for (const auto& set : backup.sets) {
+    json item = json::object();
+    item["keys"] = set.keys;
+    item["policy"] = set.policy;
+    WriteMeta(item, set);
+    sets.push_back(std::move(item));
+  }
+  json document = json::object();
+  document["version"] = 1;
+  document["policy_sets"] = std::move(sets);
+  return document.dump();
+}
+
+PolicyBackup ParsePolicyBackup(std::string_view text) {
+  const json document = ParseJson(AsText(text));
+  if (!document.is_object()) {
+    Fail(NunchukException::INVALID_FORMAT, "invalid BIP388 policy backup");
+  }
+  PolicyBackup backup;
+  const auto read_set = [](const json& item, bool with_meta) {
+    if (!item.is_object() || !item.contains("keys") || !item["keys"].is_array() ||
+        !item.contains("policy") || !item["policy"].is_string()) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP388 policy");
+    }
+    PolicySet set;
+    set.policy = item["policy"].get<std::string>();
+    for (const auto& key : item["keys"]) {
+      if (!key.is_string()) {
+        Fail(NunchukException::INVALID_FORMAT, "invalid BIP388 key");
+      }
+      set.keys.push_back(key.get<std::string>());
+    }
+    if (with_meta) ReadMeta(item, set.archived, set.range, set.birth_time);
+    ValidatePolicy(set);
+    return set;
+  };
+  if (document.contains("policy_sets")) {
+    if (!document.contains("version") ||
+        RequireInteger(document["version"], "invalid BIP388 version") != 1 ||
+        !document["policy_sets"].is_array() || document["policy_sets"].empty()) {
+      Fail(NunchukException::INVALID_FORMAT, "invalid BIP388 policy backup");
+    }
+    for (const auto& item : document["policy_sets"]) {
+      backup.sets.push_back(read_set(item, true));
+    }
+    return backup;
+  }
+  backup.sets.push_back(read_set(document, false));
+  return backup;
+}
+
+std::vector<ContentItem> EncodeWalletBackup(const WalletBackup& backup) {
+  std::vector<ContentItem> items;
+  if (!backup.descriptors.sets.empty()) {
+    items.push_back(
+        Content(kBip380, EncodeDescriptorBackup(backup.descriptors)));
+  }
+  if (!backup.policies.sets.empty()) {
+    items.push_back(Content(kBip388, EncodePolicyBackup(backup.policies)));
+  }
+  if (items.empty()) {
+    Fail(NunchukException::INVALID_FORMAT, "empty BIP138 wallet backup");
+  }
+  return items;
+}
+
+WalletBackup ParseWalletBackup(std::span<const ContentItem> items) {
+  WalletBackup backup;
+  for (const auto& item : items) {
+    const auto bip = item.type.bip_number();
+    if (bip == kBip380) {
+      auto parsed = ParseDescriptorBackup(ItemText(item));
+      backup.descriptors.sets.insert(backup.descriptors.sets.end(),
+                                     parsed.sets.begin(), parsed.sets.end());
+    } else if (bip == kBip388) {
+      auto parsed = ParsePolicyBackup(ItemText(item));
+      backup.policies.sets.insert(backup.policies.sets.end(),
+                                  parsed.sets.begin(), parsed.sets.end());
+    }
+  }
+  if (backup.descriptors.sets.empty() && backup.policies.sets.empty()) {
+    Fail(NunchukException::INVALID_FORMAT, "BIP138 backup has no wallet document");
+  }
+  return backup;
+}
+
+WalletBackup AccountBackup(std::string descriptor, PolicyKeySet policy,
+                           int64_t birth_time, bool archived) {
+  WalletBackup backup;
+  DescriptorSet descriptor_set;
+  descriptor_set.descriptor = std::move(descriptor);
+  if (birth_time > 0) descriptor_set.birth_time = birth_time;
+  if (archived) descriptor_set.archived = true;
+  backup.descriptors.sets.push_back(std::move(descriptor_set));
+
+  PolicySet policy_set;
+  policy_set.policy = StripChecksum(std::move(policy.policy));
+  policy_set.keys = std::move(policy.keys);
+  backup.policies.sets.push_back(std::move(policy_set));
+  EncodeWalletBackup(backup);
+  return backup;
 }
 
 }  // namespace nunchuk::bip138
