@@ -492,6 +492,7 @@ void ElectrumClient::start() {
     support_batch_request_ = boost::starts_with(version, "ElectrumX");
     support_batch_request_ |= boost::starts_with(version, "electrs/");
     support_batch_request_ |= boost::istarts_with(version, "fulcrum");
+    support_batch_request_ |= boost::istarts_with(version, "libbitcoin");
   } catch (...) {
     support_batch_request_ = false;
   }
