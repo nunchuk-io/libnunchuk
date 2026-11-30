@@ -58,6 +58,7 @@ struct PreparedPsbt {
   std::vector<proto::SignInput> inputs;
   std::vector<proto::SignOutput> outputs;
   std::vector<PsbtInputKey> keys;
+  std::vector<bool> signed_inputs;
 };
 
 PreparedPsbt PreparePsbt(const std::string& encoded, const Wallet& wallet,
