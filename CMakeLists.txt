@@ -323,9 +323,8 @@ endif()
 
 set(BUILD_SHARED_LIB_TAPPROTOCOL OFF)
 set(BUILD_TESTING OFF)
+set(LIB_TAPPROTOCOL_USE_BITCOIN_RANDOM ON)
 add_subdirectory(contrib/tap-protocol)
-# Pass Bitcoin random to tap-protocol
-target_compile_definitions(tap-protocol PUBLIC LIB_TAPPROTOCOL_USE_BITCOIN_RANDOM=1)
 # Allow testnet Tapsigner
 target_compile_definitions(tap-protocol PUBLIC SKIP_BASE58_PREFIX_CHECK=1)
 
