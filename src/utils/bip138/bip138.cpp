@@ -773,6 +773,30 @@ Backup DecodeBackup(std::span<const uint8_t> bytes) {
   return backup;
 }
 
+namespace {
+
+std::string FormatDerivationPath(const DerivationPath& path) {
+  std::string text = "m";
+  for (const uint32_t child : path.children) {
+    text += '/';
+    text += std::to_string(child & ~kHardenedBit);
+    if ((child & kHardenedBit) != 0) text += 'h';
+  }
+  return text;
+}
+
+}  // namespace
+
+std::vector<std::string> BackupDerivationPaths(std::string_view backup) {
+  const Backup decoded = DecodeBackup(FromBase64(backup));
+  std::vector<std::string> paths;
+  paths.reserve(decoded.derivation_paths.size());
+  for (const auto& path : decoded.derivation_paths) {
+    paths.push_back(FormatDerivationPath(path));
+  }
+  return paths;
+}
+
 std::string ToBase64(std::span<const uint8_t> bytes) {
   return EncodeBase64(std::span<const unsigned char>(Bytes(bytes.data()),
                                                      bytes.size()));
