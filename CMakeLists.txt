@@ -228,7 +228,7 @@ add_library("${PROJECT_NAME}" STATIC
     src/utils/bip388.hpp
     src/utils/bip138/bip138.cpp
     src/utils/bip138/bip138.hpp
-    src/utils/bip138/documents.cpp
+    src/utils/bip138/wallet.cpp
     src/miniscript/compiler.cpp
     src/miniscript/miniscript.cpp
     src/miniscript/timeline.cpp

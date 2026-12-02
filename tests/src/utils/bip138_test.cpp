@@ -239,6 +239,17 @@ TEST_CASE("bip138 encrypted backups") {
     }
     const auto encoded = bip138::EncryptBackup(request);
     ExpectBytes(entry["description"], encoded, entry["expected"]);
+    std::vector<bip138::DerivationPath> kept;
+    for (const auto& path : request.derivation_paths) {
+      if (!bip138::IsCommonDerivationPath(path)) kept.push_back(path);
+    }
+    std::vector<bip138::DerivationPath> listed;
+    for (const auto& path :
+         bip138::BackupDerivationPaths(bip138::ToBase64(encoded))) {
+      listed.push_back(bip138::ParseDerivationPath(path));
+    }
+    CHECK(bip138::EncodeDerivationPaths(listed) ==
+          bip138::EncodeDerivationPaths(kept));
     CHECK(bip138::ToBase64(encoded) ==
           entry["expected_base64"].get<std::string>());
     CHECK(bip138::FromBase64(entry["expected_base64"].get<std::string>()) ==
