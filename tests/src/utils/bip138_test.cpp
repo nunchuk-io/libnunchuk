@@ -302,6 +302,7 @@ TEST_CASE("bip138 recipient keys") {
           std::string("tr(") + tpub_a + "/0/*)#5v8xau"});
   REQUIRE(with_checksum.size() == 1);
   CHECK(Hex(with_checksum[0]) == x_a);
+  CHECK(Hex(bip138::XpubRoot(tpub_b)) == x_b);
 
   const auto ranged = bip138::SelectRecipientKeys(
       {}, std::vector<bip138::PolicyKeySet>{{"wpkh(@0/<0;1>/*)", {key_a}}});
