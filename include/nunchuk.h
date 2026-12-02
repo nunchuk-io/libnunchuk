@@ -1585,6 +1585,12 @@ class NUNCHUK_EXPORT Nunchuk {
       const std::string& description = {}) = 0;
   virtual Wallet ImportWalletConfigFile(
       const std::string& file_path, const std::string& description = {}) = 0;
+  // Base64 BIP 138 backup
+  virtual std::string ExportBip138Wallet(const std::string& wallet_id) = 0;
+  virtual Wallet ImportBip138Wallet(const std::string& backup,
+                                    const std::string& signer_id,
+                                    const std::string& name,
+                                    const std::string& description = {}) = 0;
   virtual void ForceRefreshWallet(const std::string& wallet_id) = 0;
 
   virtual SingleSigner GetSigner(const std::string& xfp,

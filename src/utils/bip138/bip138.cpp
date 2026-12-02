@@ -1158,6 +1158,14 @@ void Scan(std::string_view text, const std::vector<std::string>* keys,
 
 }  // namespace
 
+XOnlyKey XpubRoot(std::string_view xpub) {
+  XOnlyKey key{};
+  if (!XOnlyFromExtKey(xpub, key)) {
+    Fail(NunchukException::INVALID_PARAMETER, "invalid BIP138 xpub");
+  }
+  return key;
+}
+
 std::vector<XOnlyKey> SelectRecipientKeys(
     std::span<const std::string> descriptors,
     std::span<const PolicyKeySet> policies) {
