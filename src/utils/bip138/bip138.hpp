@@ -116,6 +116,7 @@ struct EncryptBackupRequest {
 };
 
 XOnlyKey NormalizeKey(std::span<const uint8_t> key);
+XOnlyKey XpubRoot(std::string_view xpub);
 DerivedSecrets DeriveSecrets(std::span<const std::vector<uint8_t>> keys);
 
 std::vector<uint8_t> Encrypt(const Secret& key, const Nonce& nonce,

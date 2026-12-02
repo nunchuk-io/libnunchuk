@@ -136,6 +136,8 @@ class NunchukStorage {
 
   std::vector<SingleSigner> GetSignersFromMasterSigner(
       Chain chain, const std::string &mastersigner_id);
+  std::vector<SingleSigner> GetSignerXpubs(Chain chain,
+                                           const std::string &signer_id);
   void CacheMasterSignerXPub(Chain chain, const std::string &mastersigner_id,
                              std::function<std::string(std::string)> getxpub,
                              std::function<bool(int)> progress, bool first,

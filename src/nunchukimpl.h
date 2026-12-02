@@ -108,6 +108,11 @@ class NunchukImpl : public Nunchuk {
                                 const std::string& description = {}) override;
   Wallet ImportWalletConfigFile(const std::string& file_path,
                                 const std::string& description = {}) override;
+  std::string ExportBip138Wallet(const std::string& wallet_id) override;
+  Wallet ImportBip138Wallet(const std::string& backup,
+                            const std::string& signer_id,
+                            const std::string& name,
+                            const std::string& description = {}) override;
   void ForceRefreshWallet(const std::string& wallet_id) override;
 
   std::vector<Device> GetDevices() override;
@@ -854,6 +859,8 @@ class NunchukImpl : public Nunchuk {
                          bool use_script_path, const SigningPath& signing_path);
   Wallet ImportWalletFromConfig(const std::string& config,
                                 const std::string& description);
+  std::string XpubForPath(const std::string& signer_id,
+                          const std::string& path);
   void RunScanWalletAddress(const std::string& wallet_id, bool from_start);
   // Find the first unused address that the next 19 addresses are unused too
   std::string GetUnusedAddress(const Wallet& wallet, int& index, bool internal);

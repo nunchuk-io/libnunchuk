@@ -1433,6 +1433,16 @@ std::vector<SingleSigner> NunchukStorage::GetSignersFromMasterSigner(
   return GetSignerDb(chain, mastersigner_id).GetSingleSigners();
 }
 
+std::vector<SingleSigner> NunchukStorage::GetSignerXpubs(
+    Chain chain, const std::string& signer_id) {
+  std::shared_lock<std::shared_mutex> lock(access_);
+  auto db = GetSignerDb(chain, signer_id);
+  auto signers = db.GetSingleSigners(false);
+  const auto remote = db.GetRemoteSigners();
+  signers.insert(signers.end(), remote.begin(), remote.end());
+  return signers;
+}
+
 void NunchukStorage::CacheMasterSignerXPub(
     Chain chain, const std::string& id,
     std::function<std::string(std::string)> getxpub,
