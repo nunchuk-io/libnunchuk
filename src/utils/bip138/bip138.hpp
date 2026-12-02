@@ -144,6 +144,10 @@ std::vector<ContentItem> DecodePayload(std::span<const uint8_t> bytes);
 std::vector<uint8_t> EncodeBackup(const Backup& backup);
 Backup DecodeBackup(std::span<const uint8_t> bytes);
 
+// Derivation paths stored in the cleartext header, as `m/...h`.
+// Empty when the backup does not record any. No decryption key is required.
+std::vector<std::string> BackupDerivationPaths(std::string_view backup);
+
 std::string ToBase64(std::span<const uint8_t> bytes);
 std::vector<uint8_t> FromBase64(std::string_view text);
 
