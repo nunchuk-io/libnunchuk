@@ -1669,6 +1669,11 @@ class NUNCHUK_EXPORT Nunchuk {
                                  const std::string& address) = 0;
   virtual std::vector<UnspentOutput> GetUnspentOutputs(
       const std::string& wallet_id) = 0;
+  virtual std::map<
+      std::string /*address*/,
+      std::pair<std::vector<UnspentOutput> /*unspent*/, bool /*has_spent*/>>
+  GetReusedAddresses(const std::string& wallet_id,
+                     bool include_empty = false) = 0;
   virtual std::vector<UnspentOutput> GetUnspentOutputsFromTxInputs(
       const std::string& wallet_id, const std::vector<TxInput>& inputs) = 0;
   virtual std::vector<UnspentOutput> GetCoins(const std::string& wallet_id) = 0;
@@ -2074,6 +2079,19 @@ class NUNCHUK_EXPORT Nunchuk {
       const std::string& old_wallet_id, const std::string& new_wallet_id,
       Amount fee_rate = -1, bool anti_fee_sniping = false,
       bool use_script_path = false, const SigningPath& signing_path = {}) = 0;
+
+  virtual std::vector<std::pair<SigningPath, Amount>>
+  EstimateConsolidateFeeForSigningPaths(const std::string& wallet_id,
+                                       Amount fee_rate = -1,
+                                       bool seperate_address = false) = 0;
+  virtual std::vector<Transaction> DraftConsolidateTransactions(
+      const std::string& wallet_id, Amount fee_rate = -1,
+      bool seperate_address = false, bool use_script_path = false,
+      const SigningPath& signing_path = {}) = 0;
+  virtual std::vector<Transaction> CreateConsolidateTransactions(
+      const std::string& wallet_id, Amount fee_rate = -1,
+      bool seperate_address = false, bool use_script_path = false,
+      const SigningPath& signing_path = {}) = 0;
 
   // Dummy transaction
   virtual std::pair<std::string /* id */, Transaction> ImportDummyTx(

@@ -205,6 +205,10 @@ class NunchukImpl : public Nunchuk {
                          const std::string& address) override;
   std::vector<UnspentOutput> GetUnspentOutputs(
       const std::string& wallet_id) override;
+  std::map<std::string, std::pair<std::vector<UnspentOutput> /*unspent*/,
+                                  bool /*has_spent*/>>
+  GetReusedAddresses(const std::string& wallet_id,
+                     bool include_empty = false) override;
   std::vector<UnspentOutput> GetUnspentOutputsFromTxInputs(
       const std::string& wallet_id,
       const std::vector<TxInput>& inputs) override;
@@ -649,6 +653,19 @@ class NunchukImpl : public Nunchuk {
       bool use_script_path = false,
       const SigningPath& signing_path = {}) override;
 
+  std::vector<std::pair<SigningPath, Amount>>
+  EstimateConsolidateFeeForSigningPaths(const std::string& wallet_id,
+                                        Amount fee_rate = -1,
+                                        bool seperate_address = false) override;
+  std::vector<Transaction> DraftConsolidateTransactions(
+      const std::string& wallet_id, Amount fee_rate = -1,
+      bool seperate_address = false, bool use_script_path = false,
+      const SigningPath& signing_path = {}) override;
+  std::vector<Transaction> CreateConsolidateTransactions(
+      const std::string& wallet_id, Amount fee_rate = -1,
+      bool seperate_address = false, bool use_script_path = false,
+      const SigningPath& signing_path = {}) override;
+
   // Group Wallet
   void EnableGroupWallet(const std::string& osName,
                          const std::string& osVersion,
@@ -775,8 +792,7 @@ class NunchukImpl : public Nunchuk {
       bool supports_taproot_multisig = false) override;
   void CacheSatochipMasterSignerXPub(
       const CardBip32GetExtendedKeyFn& cardBip32GetExtendedKeyFn,
-      const std::string& master_signer_id,
-      std::function<bool(int)> progress,
+      const std::string& master_signer_id, std::function<bool(int)> progress,
       bool supports_taproot = false,
       bool supports_taproot_multisig = false) override;
   SingleSigner GetSignerFromSatochipMasterSigner(
@@ -787,8 +803,7 @@ class NunchukImpl : public Nunchuk {
   SingleSigner GetSignerFromSatochipMasterSigner(
       const CardBip32GetExtendedKeyFn& cardBip32GetExtendedKeyFn,
       const std::string& master_signer_id, const WalletType& wallet_type,
-      const AddressType& address_type, int index,
-      bool supports_taproot = false,
+      const AddressType& address_type, int index, bool supports_taproot = false,
       bool supports_taproot_multisig = false) override;
   std::string SignSatochipMessage(
       const CardBip32GetExtendedKeyFn& cardBip32GetExtendedKeyFn,
@@ -814,6 +829,13 @@ class NunchukImpl : public Nunchuk {
   void RunScanWalletAddress(const std::string& wallet_id, bool from_start);
   // Find the first unused address that the next 19 addresses are unused too
   std::string GetUnusedAddress(const Wallet& wallet, int& index, bool internal);
+  struct ConsolidateBatchItem {
+    std::string address;
+    Amount amount{0};
+    std::vector<UnspentOutput> inputs;
+  };
+  std::vector<ConsolidateBatchItem> PrepareConsolidate(
+      const std::string& wallet_id, bool seperate_address);
   void SyncGroupTransactions(const std::string& walletId);
   bool FinalizeGroupLocal(const GroupSandbox& group);
   Wallet CreateLocalGroupWallet(const GroupSandbox& group);

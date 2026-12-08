@@ -1139,6 +1139,34 @@ std::vector<UnspentOutput> NunchukImpl::GetUnspentOutputs(
   return storage_->GetUtxos(chain_, wallet_id);
 }
 
+std::map<std::string, std::pair<std::vector<UnspentOutput>, bool>>
+NunchukImpl::GetReusedAddresses(const std::string& wallet_id, bool include_empty) {
+  auto wallet = storage_->GetWallet(chain_, wallet_id, false, false, true);
+  // TODO: remove this check when Taproot is upgraded to v2.
+  if (wallet.get_address_type() == AddressType::TAPROOT) return {};
+
+  std::map<std::string, std::pair<std::vector<UnspentOutput>, bool>> grouped{};
+  auto utxos = storage_->GetUtxos(chain_, wallet_id, true);
+  for (auto& utxo : utxos) {
+    auto& group = grouped[utxo.get_address()];
+    if (utxo.get_status() == CoinStatus::SPENT) {
+      group.second = true;
+    } else {
+      group.first.push_back(std::move(utxo));
+    }
+  }
+  for (auto it = grouped.begin(); it != grouped.end();) {
+    const auto unspent = it->second.first.size();
+    const bool has_spent = it->second.second;
+    if ((has_spent && (include_empty || unspent >= 1)) || unspent > 1) {
+      ++it;
+    } else {
+      it = grouped.erase(it);
+    }  
+  }
+  return grouped;
+}
+
 std::vector<UnspentOutput> NunchukImpl::GetUnspentOutputsFromTxInputs(
     const std::string& wallet_id, const std::vector<TxInput>& txInputs) {
   auto utxos = storage_->GetUtxos(chain_, wallet_id);
@@ -3274,6 +3302,109 @@ std::vector<Transaction> NunchukImpl::CreateRollOver11Transactions(
   storage_->ImportCoinControlData(chain_, new_wallet_id, data.dump(), true,
                                   true);
 
+  return rs;
+}
+
+std::vector<NunchukImpl::ConsolidateBatchItem> NunchukImpl::PrepareConsolidate(
+    const std::string& wallet_id, bool seperate_address) {
+  auto wallet = storage_->GetWallet(chain_, wallet_id, false, false, true);
+  if (wallet.is_escrow()) {
+    throw NunchukException(NunchukException::INVALID_WALLET_TYPE,
+                           "Escrow wallet has a single address");
+  }
+  auto reused = GetReusedAddresses(wallet_id, true);
+  if (reused.empty()) return {};
+
+  std::set<std::string> used_addresses;
+  std::vector<std::vector<UnspentOutput>> inputs;
+  for (auto& group : reused) {
+    used_addresses.insert(group.first);
+    if (group.second.first.empty()) continue;
+    inputs.push_back(std::move(group.second.first));
+  }
+  if (inputs.empty()) return {};
+
+  std::string desc = wallet.get_descriptor(DescriptorPath::EXTERNAL_ALL);
+  const int count = seperate_address ? static_cast<int>(inputs.size()) : 1;
+  std::vector<ConsolidateBatchItem> batches(count);
+  int index = storage_->GetCurrentAddressIndex(chain_, wallet_id, false) + 1;
+  if (index < 0) index = 0;
+  for (int i = 0; i < count; ++i) {
+    while (true) {
+      auto address = CoreUtils::getInstance().DeriveAddress(desc, index++);
+      if (used_addresses.count(address)) continue;
+      batches[i].address = std::move(address);
+      break;
+    }
+  }
+
+  if (!seperate_address) {
+    for (auto& coins : inputs) {
+      for (auto& coin : coins) {
+        batches[0].amount += coin.get_amount();
+        batches[0].inputs.push_back(std::move(coin));
+      }
+    }
+  } else {
+    for (int i = 0; i < count; ++i) {
+      for (auto& coin : inputs[i]) {
+        batches[i].amount += coin.get_amount();
+        batches[i].inputs.push_back(std::move(coin));
+      }
+    }
+  }
+  return batches;
+}
+
+std::vector<std::pair<SigningPath, Amount>>
+NunchukImpl::EstimateConsolidateFeeForSigningPaths(
+    const std::string& wallet_id, Amount fee_rate, bool seperate_address) {
+  auto wallet = storage_->GetWallet(chain_, wallet_id, false, false, true);
+  if (wallet.get_wallet_type() != WalletType::MINISCRIPT) {
+    throw NunchukException(NunchukException::INVALID_WALLET_TYPE,
+                           "Wallet is not a miniscript wallet!");
+  }
+  auto paths = Utils::GetAllSigningPaths(wallet.get_miniscript());
+  std::vector<std::pair<SigningPath, Amount>> rs;
+  for (auto&& path : paths) {
+    auto txs = DraftConsolidateTransactions(wallet_id, fee_rate,
+                                            seperate_address, true, path);
+    Amount fee{0};
+    for (auto&& tx : txs) fee += tx.get_fee();
+    rs.push_back({path, fee});
+  }
+  return rs;
+}
+
+std::vector<Transaction> NunchukImpl::DraftConsolidateTransactions(
+    const std::string& wallet_id, Amount fee_rate, bool seperate_address,
+    bool use_script_path, const SigningPath& signing_path) {
+  auto batches = PrepareConsolidate(wallet_id, seperate_address);
+  std::vector<Transaction> rs;
+  for (auto&& batch : batches) {
+    try {
+      rs.push_back(DraftTransaction(wallet_id, {{batch.address, batch.amount}},
+                                    batch.inputs, fee_rate, true, {},
+                                    use_script_path, signing_path));
+    } catch (...) {
+    }
+  }
+  return rs;
+}
+
+std::vector<Transaction> NunchukImpl::CreateConsolidateTransactions(
+    const std::string& wallet_id, Amount fee_rate, bool seperate_address,
+    bool use_script_path, const SigningPath& signing_path) {
+  auto batches = PrepareConsolidate(wallet_id, seperate_address);
+  std::vector<Transaction> rs;
+  for (auto&& batch : batches) {
+    try {
+      rs.push_back(CreateTransaction(
+          wallet_id, {{batch.address, batch.amount}}, {}, batch.inputs,
+          fee_rate, true, {}, false, use_script_path, signing_path));
+    } catch (...) {
+    }
+  }
   return rs;
 }
 
