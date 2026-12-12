@@ -387,6 +387,8 @@ Transaction NunchukImpl::SignTapsignerTransaction(
                              "Key is not part of wallet.");
     }
 
+    auto parsed = DecodePsbt(psbt);
+    RejectNonDefaultSighash(parsed);
     std::string signed_psbt = hwi_tapsigner_->SignTx(psbt);
 
     DLOG_F(INFO,
@@ -591,6 +593,7 @@ std::string NunchukImpl::SignHealthCheckMessage(
   try {
     hwi_tapsigner_->SetDevice(tapsigner, cvc);
     if (isPsbt) {
+      RequireHealthCheckDummyWallet(id, message);
       return GetPartialSignature(hwi_tapsigner_->SignTx(message), id);
     }
     return hwi_tapsigner_->SignMessage(message, signer.get_derivation_path());

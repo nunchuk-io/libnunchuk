@@ -53,6 +53,19 @@ inline void ThrowOnPSBTError(PSBTError err, int input_index,
           " (" + msg + ")");
 }
 
+inline void RejectNonDefaultSighash(const PartiallySignedTransaction& psbt) {
+  for (size_t i = 0; i < psbt.inputs.size(); ++i) {
+    const std::optional<int>& sighash = psbt.inputs[i].sighash_type;
+    if (sighash.has_value() && *sighash != SIGHASH_ALL &&
+        *sighash != SIGHASH_DEFAULT) {
+      throw nunchuk::NunchukException(
+          nunchuk::NunchukException::INVALID_PSBT,
+          "PSBT input " + std::to_string(i) +
+              " uses an unsupported sighash type");
+    }
+  }
+}
+
 inline int64_t GetBlockTime(const std::string& raw_header) {
   using namespace nunchuk;
   CBlockHeader header;
