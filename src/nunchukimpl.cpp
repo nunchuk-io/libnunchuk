@@ -1252,8 +1252,6 @@ std::map<std::string, std::pair<std::vector<UnspentOutput>, bool>>
 NunchukImpl::GetReusedAddresses(const std::string& wallet_id, bool include_empty) {
   auto wallet = storage_->GetWallet(chain_, wallet_id, false, false, true);
   if (wallet.get_wallet_type() == WalletType::LIQUID) return {};
-  // TODO: remove this check when Taproot is upgraded to v2.
-  if (wallet.get_address_type() == AddressType::TAPROOT) return {};
 
   std::map<std::string, std::pair<std::vector<UnspentOutput>, bool>> grouped{};
   auto utxos = storage_->GetUtxos(chain_, wallet_id, true);
