@@ -1028,6 +1028,7 @@ std::string SatochipSignPsbt(
   }
   if (params.progress) params.progress(0);
   auto psbt = DecodePsbt(base64_psbt);
+  RejectNonDefaultSighash(psbt);
   const PrecomputedTransactionData txdata = PrecomputePSBTData(psbt);
 
   const size_t estimated_operations = std::accumulate(

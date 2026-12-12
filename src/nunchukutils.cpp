@@ -423,6 +423,8 @@ std::string Utils::SignPsbt(tap_protocol::Tapsigner* tapsigner,
   }
 
   try {
+    auto parsed = DecodePsbt(psbt);
+    RejectNonDefaultSighash(parsed);
     auto hwi_tapsigner = tap_protocol::MakeHWITapsigner(tapsigner, cvc);
     return hwi_tapsigner->SignTx(psbt);
   } catch (tap_protocol::TapProtoException& te) {
@@ -827,20 +829,30 @@ std::string Utils::GetHealthCheckMessage(const std::string& body) {
   return ss.str();
 }
 
+namespace {
+constexpr Amount kHealthCheckUtxoValue = 10150;
+constexpr Amount kHealthCheckOutputValue = 10000;
+constexpr int kHealthCheckUtxoIndex = 1;
+constexpr int kHealthCheckOutputIndex = 2;
+}  // namespace
+
 std::string Utils::GetHealthCheckDummyTx(const Wallet& wallet,
                                          const std::string& body) {
   std::string descriptor = wallet.get_descriptor(DescriptorPath::EXTERNAL_ALL);
 
   // Create UTXO
   std::string body_hash = GetHealthCheckMessage(body);
-  auto address = CoreUtils::getInstance().DeriveAddress(descriptor, 1);
+  auto address = CoreUtils::getInstance().DeriveAddress(descriptor,
+                                                        kHealthCheckUtxoIndex);
   auto prev_psbt = DecodePsbt(CoreUtils::getInstance().CreatePsbt(
-      {{body_hash, 0}}, {{address, 10150}}));
+      {{body_hash, 0}}, {{address, kHealthCheckUtxoValue}}));
 
   // Create dummy TX
-  auto address2 = CoreUtils::getInstance().DeriveAddress(descriptor, 2);
+  auto address2 = CoreUtils::getInstance().DeriveAddress(
+      descriptor, kHealthCheckOutputIndex);
   std::string base64_psbt = CoreUtils::getInstance().CreatePsbt(
-      {{prev_psbt.tx->GetHash().GetHex(), 0}}, {{address2, 10000}});
+      {{prev_psbt.tx->GetHash().GetHex(), 0}},
+      {{address2, kHealthCheckOutputValue}});
 
   // Fill PSBT
   auto psbt = DecodePsbt(base64_psbt);
@@ -876,6 +888,51 @@ std::string Utils::GetHealthCheckDummyTx(const Wallet& wallet,
   }
 
   return EncodePsbt(psbt);
+}
+
+bool Utils::IsHealthCheckDummyPsbt(const Wallet& wallet,
+                                   const std::string& psbt) {
+  try {
+    const auto parsed = DecodePsbt(psbt);
+    if (!parsed.tx || parsed.tx->vin.size() != 1 ||
+        parsed.tx->vout.size() != 1 || parsed.inputs.size() != 1) {
+      return false;
+    }
+    if (parsed.tx->vout[0].nValue != kHealthCheckOutputValue) return false;
+    const std::string descriptor =
+        wallet.get_descriptor(DescriptorPath::EXTERNAL_ALL);
+    const std::string output_address = CoreUtils::getInstance().DeriveAddress(
+        descriptor, kHealthCheckOutputIndex);
+    if (ScriptPubKeyToAddress(parsed.tx->vout[0].scriptPubKey) !=
+        output_address) {
+      return false;
+    }
+    const PSBTInput& input = parsed.inputs[0];
+    if (input.sighash_type.has_value() && *input.sighash_type != SIGHASH_ALL &&
+        *input.sighash_type != SIGHASH_DEFAULT) {
+      return false;
+    }
+    if (parsed.tx->vin[0].prevout.n != 0 || !input.non_witness_utxo) {
+      return false;
+    }
+    const CTransaction& prev = *input.non_witness_utxo;
+    if (prev.GetHash() != parsed.tx->vin[0].prevout.hash ||
+        prev.vin.size() != 1 || prev.vout.size() != 1 ||
+        prev.vin[0].prevout.n != 0 ||
+        prev.vout[0].nValue != kHealthCheckUtxoValue) {
+      return false;
+    }
+    const std::string utxo_address = CoreUtils::getInstance().DeriveAddress(
+        descriptor, kHealthCheckUtxoIndex);
+    if (ScriptPubKeyToAddress(prev.vout[0].scriptPubKey) != utxo_address) {
+      return false;
+    }
+    return !input.witness_utxo.IsNull() &&
+           input.witness_utxo.nValue == prev.vout[0].nValue &&
+           input.witness_utxo.scriptPubKey == prev.vout[0].scriptPubKey;
+  } catch (const std::exception&) {
+    return false;
+  }
 }
 
 Transaction Utils::DecodeDummyTx(const Wallet& wallet,

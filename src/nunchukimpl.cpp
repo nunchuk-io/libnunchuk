@@ -2881,12 +2881,33 @@ std::string NunchukImpl::CreatePsbt(
   return storage_->FillPsbt(chain_, wallet_id, psbt);
 }
 
+Wallet NunchukImpl::RequireHealthCheckDummyWallet(
+    const std::string& fingerprint, const std::string& psbt) {
+  for (const auto& wallet_id : storage_->ListWallets(chain_)) {
+    Wallet wallet;
+    try {
+      wallet = storage_->GetWallet(chain_, wallet_id, false, true, true);
+    } catch (const std::exception&) {
+      continue;
+    }
+    const bool member = std::any_of(
+        wallet.get_signers().begin(), wallet.get_signers().end(),
+        [&](const SingleSigner& signer) {
+          return signer.get_master_fingerprint() == fingerprint;
+        });
+    if (member && Utils::IsHealthCheckDummyPsbt(wallet, psbt)) return wallet;
+  }
+  throw NunchukException(NunchukException::INVALID_PSBT,
+                         "Health check only signs its dummy transaction");
+}
+
 std::string NunchukImpl::SignHealthCheckMessage(const SingleSigner& signer,
                                                 const std::string& message) {
   SignerType signerType = signer.get_type();
   std::string id = signer.get_master_fingerprint();
 
   bool isPsbt = message.size() != 64;
+  if (isPsbt) RequireHealthCheckDummyWallet(id, message);
   if (signerType == SignerType::SOFTWARE) {
     auto ss = storage_->GetSoftwareSigner(chain_, id);
     if (isPsbt) return GetPartialSignature(ss.SignTx(message), id);
@@ -2921,6 +2942,10 @@ std::string NunchukImpl::SignHealthCheckMessage(const Wallet& wallet,
   std::string id = signer.get_master_fingerprint();
 
   bool isPsbt = message.size() != 64;
+  if (isPsbt && !Utils::IsHealthCheckDummyPsbt(wallet, message)) {
+    throw NunchukException(NunchukException::INVALID_PSBT,
+                           "Health check only signs its dummy transaction");
+  }
   if (signerType == SignerType::SOFTWARE) {
     auto ss = storage_->GetSoftwareSigner(chain_, id);
     if (isPsbt) return GetPartialSignature(ss.SignTx(message), id);

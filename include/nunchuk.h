@@ -2507,6 +2507,10 @@ class NUNCHUK_EXPORT Utils {
   static std::string GetHealthCheckMessage(const std::string& body);
   static std::string GetHealthCheckDummyTx(const Wallet& wallet,
                                            const std::string& body);
+  // True when psbt is the synthetic transaction produced by
+  // GetHealthCheckDummyTx for this wallet.
+  static bool IsHealthCheckDummyPsbt(const Wallet& wallet,
+                                     const std::string& psbt);
   static Transaction DecodeDummyTx(const Wallet& wallet,
                                    const std::string& psbt);
   static Transaction DecodeTx(const Wallet& wallet, const std::string& psbt,

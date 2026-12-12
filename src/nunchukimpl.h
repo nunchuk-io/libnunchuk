@@ -863,6 +863,8 @@ class NunchukImpl : public Nunchuk {
                                       const std::string& tx_id) override;
 
  private:
+  Wallet RequireHealthCheckDummyWallet(const std::string& fingerprint,
+                                       const std::string& psbt);
   std::string CreatePsbt(const std::string& wallet_id,
                          const std::map<std::string, Amount>& outputs,
                          const std::vector<UnspentOutput>& inputs,
