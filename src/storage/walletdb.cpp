@@ -31,6 +31,8 @@
 #include <sstream>
 #include "storage/common.h"
 
+#include <optional>
+
 #include <univalue.h>
 #include <rpc/util.h>
 #include <policy/policy.h>
@@ -895,6 +897,7 @@ bool NunchukWalletDb::UpdateTransactionSchedule(const std::string& tx_id,
 void NunchukWalletDb::ValidatePsbt(
     const PartiallySignedTransaction& psbtx) {
   RequirePsbtInputs(psbtx);
+  RejectNonDefaultSighash(psbtx);
   for (const auto& vin : psbtx.tx->vin) {
     bool known = false;
     Transaction prev;
@@ -1980,14 +1983,46 @@ void NunchukWalletDb::FillSendReceiveData(Transaction& tx) {
   Amount total_amount = 0;
   bool is_send_tx = false;
   bool extract_signers = false;
+  std::optional<PartiallySignedTransaction> psbt_inputs;
+  bool psbt_decoded = false;
+  auto prevout_from_psbt = [&](size_t index) -> TxOutput {
+    if (tx.get_psbt().empty()) return {};
+    if (!psbt_decoded) {
+      psbt_decoded = true;
+      try {
+        psbt_inputs = DecodePsbt(tx.get_psbt());
+      } catch (const std::exception&) {
+        psbt_inputs.reset();
+      }
+    }
+    if (!psbt_inputs || !psbt_inputs->tx ||
+        index >= psbt_inputs->inputs.size() ||
+        index >= psbt_inputs->tx->vin.size()) {
+      return {};
+    }
+    const PSBTInput& input = psbt_inputs->inputs[index];
+    const uint32_t vout = psbt_inputs->tx->vin[index].prevout.n;
+    if (input.non_witness_utxo &&
+        vout < input.non_witness_utxo->vout.size()) {
+      const CTxOut& utxo = input.non_witness_utxo->vout[vout];
+      return {ScriptPubKeyToAddress(utxo.scriptPubKey), utxo.nValue};
+    }
+    if (!input.witness_utxo.IsNull()) {
+      return {ScriptPubKeyToAddress(input.witness_utxo.scriptPubKey),
+              input.witness_utxo.nValue};
+    }
+    return {};
+  };
   for (size_t i = 0; i < tx.get_inputs().size(); i++) {
     auto input = tx.get_inputs()[i];
     TxOutput prev_out;
+    bool found_prev = false;
     try {
       auto prev_tx = GetTransaction(input.txid);
       const auto& prev_outputs = prev_tx.get_outputs();
       if (static_cast<size_t>(input.vout) >= prev_outputs.size()) continue;
       prev_out = prev_outputs[input.vout];
+      found_prev = true;
       if (!extract_signers && tx.get_wallet_type() == WalletType::MULTI_SIG &&
           tx.get_address_type() != AddressType::TAPROOT &&
           !tx.get_raw().empty() && !prev_tx.get_raw().empty()) {
@@ -2018,6 +2053,7 @@ void NunchukWalletDb::FillSendReceiveData(Transaction& tx) {
     } catch (const NunchukException& e) {
       if (e.code() != NunchukException::INVALID_PSBT) throw;
     }
+    if (!found_prev) prev_out = prevout_from_psbt(i);
     if (isMyAddress(prev_out.address)) {
       total_amount += prev_out.amount;
       is_send_tx = true;
