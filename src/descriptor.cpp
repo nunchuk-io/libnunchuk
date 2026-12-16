@@ -373,7 +373,7 @@ std::string GetDescriptor(const SingleSigner& signer,
   return desc_with_checksum;
 }
 
-static std::regex SIGNER_REGEX("\\[([0-9a-fA-F]{8})(.+)\\](.+?)(/.*\\*)?\n?");
+static std::regex SIGNER_REGEX("\\[([0-9a-fA-F]{8})(.*)\\](.+?)(/.*\\*)?\n?");
 
 std::pair<int, int> ParseExternalInternalIndex(const std::string& eii) {
   if (eii.find("/<", 0) == 0 && eii.find(">/*", 0) == eii.size() - 3) {

@@ -81,6 +81,9 @@ std::pair<int, int> ParseExternalInternalIndex(const std::string& eii);
 
 SingleSigner ParseSignerString(const std::string& signer_str);
 
+std::optional<Wallet> ParseOutputDescriptors(const std::string& descs,
+                                             std::string& error);
+
 std::optional<Wallet> ParseDescriptors(const std::string& descs,
                                        std::string& error);
 

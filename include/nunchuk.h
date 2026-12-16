@@ -2474,6 +2474,7 @@ class NUNCHUK_EXPORT Utils {
                               const Device& device, const std::string& psbt);
 
   static Wallet ParseWalletDescriptor(const std::string& descs);
+  static Wallet ParseLiana(const std::string& data, const std::string& xpub);
   static Wallet ParseKeystoneWallet(Chain chain,
                                     const std::vector<std::string>& qr_data);
   static BtcUri ParseBtcUri(const std::string& value);
