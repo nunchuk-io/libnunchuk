@@ -245,6 +245,8 @@ add_library("${PROJECT_NAME}" STATIC
     src/utils/bip138/bip138.cpp
     src/utils/bip138/bip138.hpp
     src/utils/bip138/wallet.cpp
+    src/utils/bip138/liana.cpp
+    src/utils/bip138/liana.hpp
     src/utils/ledger/apdu_framer.cpp
     src/utils/ledger/bitcoin_app.cpp
     src/utils/ledger/continuation.cpp

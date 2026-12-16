@@ -36,6 +36,7 @@
 #include <utils/txutils.hpp>
 #include <utils/addressutils.hpp>
 #include <liquid/wallysigner.hpp>
+#include <utils/bip138/liana.hpp>
 #include <utils/bip138/wallet.hpp>
 #include <utils/silentpayment.hpp>
 #include <script/signingprovider.h>
@@ -515,8 +516,15 @@ Wallet NunchukImpl::ImportBip138Wallet(const std::string& backup,
                                        const std::string& signer_id,
                                        const std::string& name,
                                        const std::string& description) {
+  const bool raw =
+      backup.size() >= 6 && backup.compare(0, 6, bip138::kMagic) == 0;
+  const std::string encoded =
+      raw ? bip138::ToBase64(std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(backup.data()), backup.size()))
+          : backup;
+
   std::vector<std::string> xpubs;
-  const auto paths = bip138::BackupDerivationPaths(backup);
+  const auto paths = bip138::BackupDerivationPaths(encoded);
   if (!paths.empty()) {
     for (const auto& path : paths) {
       const auto xpub = XpubForPath(signer_id, path);
@@ -538,13 +546,25 @@ Wallet NunchukImpl::ImportBip138Wallet(const std::string& backup,
   for (const auto& xpub : unique) {
     try {
       const auto key = bip138::XpubRoot(xpub);
-      Wallet wallet = bip138::ImportWalletBackup(backup, key, name);
+      Wallet wallet = bip138::ImportWalletBackup(encoded, key, name);
       wallet.set_description(description);
       return CreateWallet(wallet, true);
     } catch (const NunchukException& error) {
-      if (error.code() != NunchukException::DECRYPT_FAIL &&
-          error.code() != NunchukException::INVALID_PARAMETER) {
-        throw;
+      if (error.code() == NunchukException::DECRYPT_FAIL ||
+          error.code() == NunchukException::INVALID_PARAMETER) {
+        continue;
+      }
+      if (error.code() != NunchukException::INVALID_FORMAT) throw;
+      try {
+        Wallet wallet = bip138::ParseLiana(encoded, xpub);
+        wallet.set_name(name);
+        wallet.set_description(description);
+        return CreateWallet(wallet, true);
+      } catch (const NunchukException& liana) {
+        if (liana.code() != NunchukException::DECRYPT_FAIL &&
+            liana.code() != NunchukException::INVALID_PARAMETER) {
+          throw;
+        }
       }
     }
   }
