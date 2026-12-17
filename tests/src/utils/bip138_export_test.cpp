@@ -50,6 +50,9 @@ int main() {
   const auto first = nunchuk::bip138::ExportWalletBackup(source);
   const auto second = nunchuk::bip138::ExportWalletBackup(source);
   Expect(first != second, "nonce and decoys change between exports");
+  const auto paths = nunchuk::bip138::BackupDerivationPaths(first);
+  Expect(paths.size() == 1 && paths.front() == "m/84h/1h/0h",
+         "account path is stored");
 
   const auto imported =
       nunchuk::bip138::ImportWalletBackup(first, key, "restored");
