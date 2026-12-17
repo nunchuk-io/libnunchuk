@@ -30,8 +30,8 @@
 namespace nunchuk::bip138 {
 
 // Base64 BIP 138 backup of one wallet. The nonce and decoys are generated
-// here. Common derivation paths are not stored. The wallet name is not part
-// of the document.
+// here. Each signer's account path is stored, including common paths.
+// The wallet name is not part of the document.
 std::string ExportWalletBackup(const Wallet& wallet);
 
 // Decrypt with an extended public key already in hand (32-byte x-only or

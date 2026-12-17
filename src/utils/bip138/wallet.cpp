@@ -67,6 +67,16 @@ std::vector<Secret> RandomDecoys(size_t count,
   return decoys;
 }
 
+std::vector<DerivationPath> SignerPaths(const ::nunchuk::Wallet& wallet) {
+  std::vector<DerivationPath> paths;
+  for (const auto& signer : wallet.get_signers()) {
+    const std::string& path = signer.get_derivation_path();
+    if (path.empty() || path == "m") continue;
+    paths.push_back(ParseDerivationPath(path));
+  }
+  return paths;
+}
+
 WalletBackup Documents(const ::nunchuk::Wallet& wallet) {
   const auto policy = ::nunchuk::GetBip388Policy(wallet);
   PolicyKeySet keys;
@@ -108,6 +118,8 @@ std::string ExportWalletBackup(const ::nunchuk::Wallet& wallet) {
   EncryptBackupRequest request;
   request.keys = std::move(keys);
   request.items = EncodeWalletBackup(documents);
+  request.derivation_paths = SignerPaths(wallet);
+  request.store_common_paths = true;
   request.nonce = RandomNonce();
   request.decoys = RandomDecoys(DecoyBucket(derived.individual_secrets.size()) -
                                     derived.individual_secrets.size(),
