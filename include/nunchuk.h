@@ -290,6 +290,7 @@ class NUNCHUK_EXPORT NunchukException : public BaseException {
   static const int INVALID_WALLET_POLICY = -1031;
   static const int INVALID_WALLET_CONFIG = -1032;
   static const int NOT_FOUND = -1033;
+  static const int ACTION_CANCELED = -1034;
   using BaseException::BaseException;
 };
 
@@ -1594,7 +1595,7 @@ class NUNCHUK_EXPORT Nunchuk {
   virtual Wallet RecoverBip138Wallet(
       const std::string& backup, const std::string& name,
       const std::string& description = {},
-      std::function<bool(int)> progress = {}) = 0;
+      std::function<bool(int checked_num, int total_key)> progress = {}) = 0;
   virtual void ForceRefreshWallet(const std::string& wallet_id) = 0;
 
   virtual SingleSigner GetSigner(const std::string& xfp,

@@ -575,13 +575,15 @@ Wallet NunchukImpl::ImportBip138Wallet(const std::string& backup,
 Wallet NunchukImpl::RecoverBip138Wallet(const std::string& backup,
                                         const std::string& name,
                                         const std::string& description,
-                                        std::function<bool(int)> progress) {
+                                        std::function<bool(int, int)> progress) {
   auto ids = storage_->ListMasterSigners(chain_);
   std::sort(ids.begin(), ids.end());
   const int total = static_cast<int>(ids.size());
   auto report = [&](int checked) {
-    if (!progress) return;
-    progress(total == 0 ? 100 : checked * 100 / total);
+    if (progress && !progress(checked, total)) {
+      throw NunchukException(NunchukException::ACTION_CANCELED,
+                             "BIP138 recovery canceled");
+    }
   };
   report(0);
 
