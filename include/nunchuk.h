@@ -1606,6 +1606,10 @@ class NUNCHUK_EXPORT Nunchuk {
                                     const std::string& signer_id,
                                     const std::string& name,
                                     const std::string& description = {}) = 0;
+  virtual Wallet RecoverBip138Wallet(
+      const std::string& backup, const std::string& name,
+      const std::string& description = {},
+      std::function<bool(int)> progress = {}) = 0;
   virtual void ForceRefreshWallet(const std::string& wallet_id) = 0;
 
   virtual SingleSigner GetSigner(const std::string& xfp,

@@ -513,6 +513,37 @@ Wallet NunchukImpl::ImportBip138Wallet(const std::string& backup,
                          "BIP138 decryption failed");
 }
 
+Wallet NunchukImpl::RecoverBip138Wallet(const std::string& backup,
+                                        const std::string& name,
+                                        const std::string& description,
+                                        std::function<bool(int)> progress) {
+  auto ids = storage_->ListMasterSigners(chain_);
+  std::sort(ids.begin(), ids.end());
+  const int total = static_cast<int>(ids.size());
+  auto report = [&](int checked) {
+    if (!progress) return;
+    progress(total == 0 ? 100 : checked * 100 / total);
+  };
+  report(0);
+
+  int checked = 0;
+  for (const auto& signer_id : ids) {
+    try {
+      Wallet wallet = ImportBip138Wallet(backup, signer_id, name, description);
+      report(checked + 1);
+      return wallet;
+    } catch (const NunchukException& error) {
+      if (error.code() != NunchukException::DECRYPT_FAIL) throw;
+    } catch (const StorageException& error) {
+      if (error.code() != StorageException::MASTERSIGNER_NOT_FOUND) throw;
+    }
+    checked++;
+    report(checked);
+  }
+  throw NunchukException(NunchukException::DECRYPT_FAIL,
+                         "BIP138 decryption failed");
+}
+
 Wallet NunchukImpl::ImportWalletFromConfig(const std::string& config,
                                            const std::string& description) {
   std::string name;
