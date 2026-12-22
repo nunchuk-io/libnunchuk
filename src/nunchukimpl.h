@@ -108,7 +108,8 @@ class NunchukImpl : public Nunchuk {
                             const std::string& description = {}) override;
   Wallet RecoverBip138Wallet(const std::string& backup, const std::string& name,
                              const std::string& description = {},
-                             std::function<bool(int)> progress = {}) override;
+                             std::function<bool(int checked_num, int total_key)>
+                                 progress = {}) override;
   void ForceRefreshWallet(const std::string& wallet_id) override;
 
   std::vector<Device> GetDevices() override;
