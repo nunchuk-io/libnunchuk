@@ -60,8 +60,10 @@
 #include <utils/coldcard.hpp>
 #include <utils/rfc2440.hpp>
 #include <utils/json.hpp>
+#include <utils/bip138/liana.hpp>
 
 #include <random.h>
+#include <string_view>
 #include <ctime>
 #include <iostream>
 #include "key_io.h"
@@ -485,6 +487,10 @@ Wallet Utils::ParseWalletDescriptor(const std::string& descs) {
 
   throw NunchukException(NunchukException::INVALID_PARAMETER,
                          "Could not parse descriptor");
+}
+
+Wallet Utils::ParseLiana(const std::string& data, const std::string& xpub) {
+  return bip138::ParseLiana(data, xpub);
 }
 
 static Wallet parseBCR2Wallet(Chain chain,

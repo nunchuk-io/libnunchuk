@@ -19,6 +19,7 @@ set(files
     src/utils/attachment_test.cpp
     src/utils/bip32_test.cpp
     src/utils/satochip_test.cpp
+    src/utils/bip138_test.cpp
     src/utils/silentpayment_test.cpp
     src/utils/silentpayment_kgroup_test.cpp
     src/utils/txutils_test.cpp)
