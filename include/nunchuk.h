@@ -268,6 +268,7 @@ class NUNCHUK_EXPORT NunchukException : public BaseException {
   static const int INVALID_WALLET_POLICY = -1031;
   static const int INVALID_WALLET_CONFIG = -1032;
   static const int NOT_FOUND = -1033;
+  static const int ACTION_CANCELED = -1034;
   using BaseException::BaseException;
 };
 
@@ -1600,6 +1601,16 @@ class NUNCHUK_EXPORT Nunchuk {
       const std::string& description = {}) = 0;
   virtual Wallet ImportWalletConfigFile(
       const std::string& file_path, const std::string& description = {}) = 0;
+  // Base64 BIP 138 backup
+  virtual std::string ExportBip138Wallet(const std::string& wallet_id) = 0;
+  virtual Wallet ImportBip138Wallet(const std::string& backup,
+                                    const std::string& signer_id,
+                                    const std::string& name,
+                                    const std::string& description = {}) = 0;
+  virtual Wallet RecoverBip138Wallet(
+      const std::string& backup, const std::string& name,
+      const std::string& description = {},
+      std::function<bool(int checked_num, int total_key)> progress = {}) = 0;
   virtual void ForceRefreshWallet(const std::string& wallet_id) = 0;
 
   virtual SingleSigner GetSigner(const std::string& xfp,
@@ -2468,6 +2479,7 @@ class NUNCHUK_EXPORT Utils {
                               const Device& device, const std::string& psbt);
 
   static Wallet ParseWalletDescriptor(const std::string& descs);
+  static Wallet ParseLiana(const std::string& data, const std::string& xpub);
   static Wallet ParseKeystoneWallet(Chain chain,
                                     const std::vector<std::string>& qr_data);
   static BtcUri ParseBtcUri(const std::string& value);

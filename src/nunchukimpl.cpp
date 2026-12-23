@@ -33,6 +33,8 @@
 #include <utils/bip32.hpp>
 #include <utils/txutils.hpp>
 #include <utils/addressutils.hpp>
+#include <utils/bip138/liana.hpp>
+#include <utils/bip138/wallet.hpp>
 #include <utils/silentpayment.hpp>
 #include <script/signingprovider.h>
 #include <utils/json.hpp>
@@ -429,6 +431,119 @@ Wallet NunchukImpl::ImportWalletConfigFile(const std::string& file_path,
                                            const std::string& description) {
   std::string config = storage_->LoadFile(file_path);
   return ImportWalletFromConfig(config, description);
+}
+
+std::string NunchukImpl::ExportBip138Wallet(const std::string& wallet_id) {
+  return bip138::ExportWalletBackup(GetWallet(wallet_id));
+}
+
+std::string NunchukImpl::XpubForPath(const std::string& signer_id,
+                                     const std::string& path) {
+  std::string xpub = storage_->GetMasterSignerXPub(chain_, signer_id, path);
+  if (!xpub.empty()) return xpub;
+  try {
+    xpub = storage_->GetRemoteSigner(chain_, signer_id, path).get_xpub();
+  } catch (const StorageException&) {
+  }
+  if (!xpub.empty()) return xpub;
+  try {
+    xpub = GetSignerFromMasterSigner(signer_id, path).get_xpub();
+  } catch (const BaseException&) {
+  }
+  return xpub;
+}
+
+Wallet NunchukImpl::ImportBip138Wallet(const std::string& backup,
+                                       const std::string& signer_id,
+                                       const std::string& name,
+                                       const std::string& description) {
+  const bool raw =
+      backup.size() >= 6 && backup.compare(0, 6, bip138::kMagic) == 0;
+  const std::string encoded =
+      raw ? bip138::ToBase64(std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(backup.data()), backup.size()))
+          : backup;
+
+  std::vector<std::string> xpubs;
+  const auto paths = bip138::BackupDerivationPaths(encoded);
+  if (!paths.empty()) {
+    for (const auto& path : paths) {
+      const auto xpub = XpubForPath(signer_id, path);
+      if (!xpub.empty()) xpubs.push_back(xpub);
+    }
+  } else {
+    for (const auto& signer : storage_->GetSignerXpubs(chain_, signer_id)) {
+      if (!signer.get_xpub().empty()) xpubs.push_back(signer.get_xpub());
+    }
+  }
+
+  std::vector<std::string> unique;
+  for (const auto& xpub : xpubs) {
+    if (std::find(unique.begin(), unique.end(), xpub) == unique.end()) {
+      unique.push_back(xpub);
+    }
+  }
+
+  for (const auto& xpub : unique) {
+    try {
+      const auto key = bip138::XpubRoot(xpub);
+      Wallet wallet = bip138::ImportWalletBackup(encoded, key, name);
+      wallet.set_description(description);
+      return CreateWallet(wallet, true);
+    } catch (const NunchukException& error) {
+      if (error.code() == NunchukException::DECRYPT_FAIL ||
+          error.code() == NunchukException::INVALID_PARAMETER) {
+        continue;
+      }
+      if (error.code() != NunchukException::INVALID_FORMAT) throw;
+      try {
+        Wallet wallet = bip138::ParseLiana(encoded, xpub);
+        wallet.set_name(name);
+        wallet.set_description(description);
+        return CreateWallet(wallet, true);
+      } catch (const NunchukException& liana) {
+        if (liana.code() != NunchukException::DECRYPT_FAIL &&
+            liana.code() != NunchukException::INVALID_PARAMETER) {
+          throw;
+        }
+      }
+    }
+  }
+  throw NunchukException(NunchukException::DECRYPT_FAIL,
+                         "BIP138 decryption failed");
+}
+
+Wallet NunchukImpl::RecoverBip138Wallet(const std::string& backup,
+                                        const std::string& name,
+                                        const std::string& description,
+                                        std::function<bool(int, int)> progress) {
+  auto ids = storage_->ListMasterSigners(chain_);
+  std::sort(ids.begin(), ids.end());
+  const int total = static_cast<int>(ids.size());
+  auto report = [&](int checked) {
+    if (progress && !progress(checked, total)) {
+      throw NunchukException(NunchukException::ACTION_CANCELED,
+                             "BIP138 recovery canceled");
+    }
+  };
+  report(0);
+
+  int checked = 0;
+  for (const auto& signer_id : ids) {
+    try {
+      Wallet wallet = ImportBip138Wallet(backup, signer_id, name, description);
+      report(checked + 1);
+      return wallet;
+    } catch (const NunchukException& error) {
+      if (error.code() != NunchukException::DECRYPT_FAIL) throw;
+    } catch (const StorageException& error) {
+      if (error.code() != StorageException::MASTERSIGNER_NOT_FOUND) throw;
+    }
+    checked++;
+    report(checked);
+  }
+  throw NunchukException(NunchukException::DECRYPT_FAIL,
+                         "BIP138 decryption failed");
 }
 
 Wallet NunchukImpl::ImportWalletFromConfig(const std::string& config,
