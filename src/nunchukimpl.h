@@ -844,11 +844,12 @@ class NunchukImpl : public Nunchuk {
   std::string GetUnusedAddress(const Wallet& wallet, int& index, bool internal);
   struct ConsolidateBatchItem {
     std::string address;
+    int index{-1};
     Amount amount{0};
     std::vector<UnspentOutput> inputs;
   };
   std::vector<ConsolidateBatchItem> PrepareConsolidate(
-      const std::string& wallet_id, bool seperate_address);
+      const std::string& wallet_id, bool seperate_address, bool persist);
   void SyncGroupTransactions(const std::string& walletId);
   bool FinalizeGroupLocal(const GroupSandbox& group);
   Wallet CreateLocalGroupWallet(const GroupSandbox& group);
