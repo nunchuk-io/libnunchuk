@@ -3637,7 +3637,7 @@ std::vector<Transaction> NunchukImpl::CreateRollOver11Transactions(
 }
 
 std::vector<NunchukImpl::ConsolidateBatchItem> NunchukImpl::PrepareConsolidate(
-    const std::string& wallet_id, bool seperate_address) {
+    const std::string& wallet_id, bool seperate_address, bool persist) {
   auto wallet = storage_->GetWallet(chain_, wallet_id, false, false, true);
   if (wallet.is_escrow()) {
     throw NunchukException(NunchukException::INVALID_WALLET_TYPE,
@@ -3665,6 +3665,7 @@ std::vector<NunchukImpl::ConsolidateBatchItem> NunchukImpl::PrepareConsolidate(
       auto address = CoreUtils::getInstance().DeriveAddress(desc, index++);
       if (used_addresses.count(address)) continue;
       batches[i].address = std::move(address);
+      batches[i].index = index - 1;
       break;
     }
   }
@@ -3682,6 +3683,13 @@ std::vector<NunchukImpl::ConsolidateBatchItem> NunchukImpl::PrepareConsolidate(
         batches[i].amount += coin.get_amount();
         batches[i].inputs.push_back(std::move(coin));
       }
+    }
+  }
+
+  if (persist) {
+    for (const auto& batch : batches) {
+      storage_->AddAddress(chain_, wallet_id, batch.address, batch.index,
+                           false);
     }
   }
   return batches;
@@ -3710,7 +3718,7 @@ NunchukImpl::EstimateConsolidateFeeForSigningPaths(
 std::vector<Transaction> NunchukImpl::DraftConsolidateTransactions(
     const std::string& wallet_id, Amount fee_rate, bool seperate_address,
     bool use_script_path, const SigningPath& signing_path) {
-  auto batches = PrepareConsolidate(wallet_id, seperate_address);
+  auto batches = PrepareConsolidate(wallet_id, seperate_address, false);
   std::vector<Transaction> rs;
   for (auto&& batch : batches) {
     try {
@@ -3726,7 +3734,7 @@ std::vector<Transaction> NunchukImpl::DraftConsolidateTransactions(
 std::vector<Transaction> NunchukImpl::CreateConsolidateTransactions(
     const std::string& wallet_id, Amount fee_rate, bool seperate_address,
     bool use_script_path, const SigningPath& signing_path) {
-  auto batches = PrepareConsolidate(wallet_id, seperate_address);
+  auto batches = PrepareConsolidate(wallet_id, seperate_address, true);
   std::vector<Transaction> rs;
   for (auto&& batch : batches) {
     try {
