@@ -440,7 +440,9 @@ json Decode(uint16_t type, std::span<const unsigned char> data) {
     case V2_DEVICE_STATUS: {
       const auto m = DecodeMessage<nunchuk_onekey_V2DeviceStatus>(
           data, nunchuk_onekey_V2DeviceStatus_fields);
-      if (!m.has_unlocked || !m.has_init_states || !m.has_passphrase_enabled)
+      // Only an unlocked device can report a reliable passphrase setting.
+      if (!m.has_unlocked || !m.has_init_states ||
+          (m.unlocked && !m.has_passphrase_enabled))
         throw std::runtime_error("Incomplete OneKey Protocol V2 wallet status");
       return {{"device_id", m.device_id},
               {"unlocked", m.unlocked},

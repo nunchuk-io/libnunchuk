@@ -619,8 +619,10 @@ OneKeyStep OneKeySession::handleV2Response(uint16_t type,
       type == proto::V2_DEVICE_STATUS) {
     device_info_.initialized = response.at("initialized");
     device_info_.unlocked = response.at("unlocked");
-    device_info_.passphrase_protection = response.at("passphrase_protection");
-    attach_pin_available_ = response.at("attach_pin_available");
+    if (device_info_.unlocked) {
+      device_info_.passphrase_protection = response.at("passphrase_protection");
+      attach_pin_available_ = response.at("attach_pin_available");
+    }
     if (command_ == Command::INITIALIZE)
       return finish(InitializeResult{device_info_});
     if (!device_info_.initialized)
