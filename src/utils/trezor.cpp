@@ -211,7 +211,7 @@ std::pair<std::string, json> TrezorSignParams(
         if (ret.size() != static_cast<size_t>(wallet.get_n())) {
           throw NunchukException(
               NunchukException::INVALID_PSBT,
-              "[Trezor] Multisig keys do not match the wallet");
+              "Multisig keys do not match the wallet");
         }
         return ret;
       };
@@ -222,7 +222,7 @@ std::pair<std::string, json> TrezorSignParams(
     CTxOut utxo;
     if (!psbt.GetInputUTXO(utxo, i) || utxo.IsNull()) {
       throw NunchukException(NunchukException::INVALID_PSBT,
-                             "[Trezor] Input is missing its UTXO");
+                             "Input is missing its UTXO");
     }
 
     json jin = {
@@ -250,7 +250,7 @@ std::pair<std::string, json> TrezorSignParams(
           m != wallet.get_m() || n != wallet.get_n()) {
         throw NunchukException(
             NunchukException::INVALID_PSBT,
-            "[Trezor] Multisig policy does not match the wallet");
+            "Multisig policy does not match the wallet");
       }
       if (!is_witness) jin["script_type"] = "SPENDMULTISIG";
       jin["multisig"] = {
@@ -281,7 +281,7 @@ std::pair<std::string, json> TrezorSignParams(
     if (!jin.contains("address_n")) {
       throw NunchukException(
           NunchukException::INVALID_PSBT,
-          "[Trezor] Input has no unsigned key for this device");
+          "Input has no unsigned key for this device");
     }
 
     out["inputs"].push_back(jin);
@@ -309,7 +309,7 @@ std::pair<std::string, json> TrezorSignParams(
           opcode > OP_PUSHDATA4 || pc != txout.scriptPubKey.end() ||
           CScript() << OP_RETURN << data != txout.scriptPubKey) {
         throw NunchukException(NunchukException::INVALID_PSBT,
-                               "[Trezor] Unsupported output script");
+                               "Unsupported output script");
       }
       jout["script_type"] = "PAYTOOPRETURN";
       jout["op_return_data"] = HexStr(data);
@@ -348,7 +348,7 @@ std::pair<std::string, json> TrezorSignParams(
           m != wallet.get_m() || n != wallet.get_n()) {
         throw NunchukException(
             NunchukException::INVALID_PSBT,
-            "[Trezor] Multisig change does not match the wallet");
+            "Multisig change does not match the wallet");
       }
       if (psbt_out.witness_script.empty()) jout["script_type"] = "PAYTOMULTISIG";
       jout["multisig"] = {
@@ -461,7 +461,7 @@ std::string TrezorMergeSignatures(const std::string &base64_psbt,
   if (!psbt.tx || psbt.inputs.size() != psbt.tx->vin.size() ||
       signatures.size() != psbt.tx->vin.size()) {
     throw NunchukException(NunchukException::INVALID_PSBT,
-                           "[Trezor] Invalid signature response");
+                           "Invalid signature response");
   }
 
   const CMutableTransaction &mtx = *psbt.tx;
@@ -473,11 +473,17 @@ std::string TrezorMergeSignatures(const std::string &base64_psbt,
     CTxOut utxo;
     if (!psbt.GetInputUTXO(utxo, i) || utxo.IsNull()) {
       throw NunchukException(NunchukException::INVALID_PSBT,
-                             "[Trezor] Input is missing its UTXO");
+                             "Input is missing its UTXO");
     }
-    if (signatures[i].empty() || !IsHex(signatures[i])) {
+    if (signatures[i].empty()) {
+      throw NunchukException(
+          NunchukException::INVALID_PSBT,
+          strprintf("Missing signature for input %u of %u", i + 1,
+                    signatures.size()));
+    }
+    if (!IsHex(signatures[i])) {
       throw NunchukException(NunchukException::INVALID_PSBT,
-                             "[Trezor] Invalid signature encoding");
+                             "Invalid signature encoding");
     }
     auto sig = ParseHex(signatures[i]);
     bool inserted = false;
@@ -528,7 +534,7 @@ std::string TrezorMergeSignatures(const std::string &base64_psbt,
     }
     if (!inserted) {
       throw NunchukException(NunchukException::INVALID_PSBT,
-                             "[Trezor] Signature does not match its input");
+                             "Signature does not match its input");
     }
   }
   return EncodePsbt(psbt);
