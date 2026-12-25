@@ -460,7 +460,8 @@ OneKeyStep OneKeySession::handleResponse(uint16_t type, const json& response) {
     device_info_ = ParseDeviceInfo(response);
     if (device_info_.model == OneKeyModel::UNKNOWN || device_info_.bootloader) {
       return fail(OneKeyErrorCode::UNSUPPORTED_DEVICE,
-                  "OneKey Pro, Classic or Classic 1S firmware is required");
+                  "OneKey Pro, Classic, Classic 1S or Classic 1S Pure "
+                  "firmware is required");
     }
     return finish(InitializeResult{device_info_});
   }

@@ -20,6 +20,7 @@ inline constexpr const char* BLE_NOTIFY_UUID =
     "00000003-0000-1000-8000-00805f9b34fb";
 
 std::vector<uint32_t> ParseKeypath(const std::string& path);
+std::string GetOneKeySignMessagePath(const SingleSigner& signer);
 std::string CoinName(Chain chain);
 OneKeyDeviceInfo ParseDeviceInfo(const nlohmann::json& features);
 std::string ValidatePublicKey(const nlohmann::json& response,

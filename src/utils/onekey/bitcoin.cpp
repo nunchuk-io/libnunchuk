@@ -28,6 +28,18 @@ std::vector<uint32_t> ParseKeypath(const std::string& path) {
   return result;
 }
 
+std::string GetOneKeySignMessagePath(const SingleSigner& signer) {
+  const auto path = signer.get_derivation_path();
+  const auto keypath = ParseKeypath(path);
+  if (std::all_of(keypath.begin(), keypath.end(),
+                  [](uint32_t child) { return child >= (uint32_t{1} << 31); })) {
+    if (keypath.size() > 8)
+      throw std::invalid_argument("OneKey derivation path is too deep");
+    return path + "/0/0";
+  }
+  return path;
+}
+
 std::string CoinName(Chain chain) {
   if (chain == Chain::MAIN) return "Bitcoin";
   if (chain == Chain::TESTNET || chain == Chain::SIGNET) return "Testnet";
@@ -48,6 +60,9 @@ OneKeyDeviceInfo ParseDeviceInfo(const json& features) {
       case 5:
         result.model = OneKeyModel::PRO;
         break;
+      case 6:
+        result.model = OneKeyModel::CLASSIC1S_PURE;
+        break;
     }
   } else {
     auto serial = features.value("serial", std::string{});
@@ -55,6 +70,7 @@ OneKeyDeviceInfo ParseDeviceInfo(const json& features) {
                    [](unsigned char c) { return std::tolower(c); });
     if (serial.starts_with("bi") || serial.starts_with("cl"))
       result.model = OneKeyModel::CLASSIC;
+    if (serial.starts_with("cp")) result.model = OneKeyModel::CLASSIC1S_PURE;
     if (serial.starts_with("pr")) result.model = OneKeyModel::PRO;
   }
   result.firmware_version = features.value("firmware_version", std::string{});
@@ -77,7 +93,8 @@ OneKeyDeviceInfo ParseDeviceInfo(const json& features) {
   result.supports_raw_psbt =
       (result.model == OneKeyModel::PRO &&
        bitbox::FirmwareAtLeast(result.firmware_version, 4, 9, 3)) ||
-      (result.model == OneKeyModel::CLASSIC1S &&
+      ((result.model == OneKeyModel::CLASSIC1S ||
+        result.model == OneKeyModel::CLASSIC1S_PURE) &&
        bitbox::FirmwareAtLeast(result.firmware_version, 3, 10, 1));
   return result;
 }
