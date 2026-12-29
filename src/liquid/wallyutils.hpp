@@ -141,6 +141,22 @@ class WallyUtils {
     return blinding_pubkey;
   }
 
+  static std::string GetUnconfidentialAddress(const std::string& address) {
+    char* addr = nullptr;
+    const int ret = wally_confidential_addr_to_addr_segwit(
+        address.c_str(), C().CONFIDENTIAL_ADDRESS_FAMILY, C().ADDRESS_FAMILY,
+        &addr);
+    if (ret != WALLY_OK) return address;
+    std::string rs(addr);
+    wally_free_string(addr);
+    return rs;
+  }
+
+  static std::vector<unsigned char> GetScriptPubkeyFromAnyLiquidAddress(
+      const std::string& address) {
+    return GetScriptPubkeyFromAddress(GetUnconfidentialAddress(address));
+  }
+
   static std::vector<unsigned char> GetScriptPubkeyFromConfidentialAddress(
       const std::string& confAddr) {
     char* addr = nullptr;

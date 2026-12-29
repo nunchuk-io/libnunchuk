@@ -31,6 +31,7 @@
 #include <sstream>
 #include "storage/common.h"
 
+#include <limits>
 #include <optional>
 
 #include <univalue.h>
@@ -970,7 +971,8 @@ void NunchukWalletDb::PrepareLiquidTransaction(
     const std::map<AssetId, std::map<std::string, Amount>>& outputs,
     Amount fee_rate, bool allow_insufficient_lbtc,
     bool subtract_fee_from_amount, std::string* unsigned_hex,
-    uint64_t& fee_sats) {
+    uint64_t& fee_sats,
+    std::map<AssetId, std::map<std::string, Amount>>* used_outputs) {
   if (!IsSupportLiquid() || !wally_signer_) {
     throw NunchukException(NunchukException::INVALID_WALLET_TYPE,
                            "Wallet is not a Liquid wallet");
@@ -1244,56 +1246,83 @@ void NunchukWalletDb::PrepareLiquidTransaction(
     return {feeSats, std::move(final_inputs)};
   };
 
+  auto mul_div_u64 = [](uint64_t a, uint64_t b, uint64_t d) -> uint64_t {
+    return static_cast<uint64_t>((static_cast<__uint128_t>(a) * b) / d);
+  };
+
   auto apply_subtract_fee_lbtc_dests =
-      [&](wally::WallySigner::AssetDestinations& dests, uint64_t gross_balance,
-          uint64_t fee_sats) {
-        if (fee_sats >= gross_balance) {
-          throw NunchukException(NunchukException::COIN_SELECTION_ERROR,
-                                 "Insufficient balance for an asset");
-        }
-        const uint64_t net = gross_balance - fee_sats;
-        auto& lbtc_dests = dests[LBTC];
-        uint64_t dest_sum = 0;
-        for (const auto& [addr, amt] : lbtc_dests) dest_sum += amt;
-        if (dest_sum == 0) {
-          throw NunchukException(NunchukException::INVALID_PARAMETER,
-                                 "LBTC destination amount must be > 0");
-        }
-        for (auto& [addr, amt] : lbtc_dests) {
-          amt = (amt * net) / dest_sum;
-        }
-        uint64_t new_sum = 0;
-        for (const auto& [addr, amt] : lbtc_dests) new_sum += amt;
-        if (new_sum < net) {
-          lbtc_dests.begin()->second += net - new_sum;
+      [&](uint64_t fee_sats) -> wally::WallySigner::AssetDestinations {
+    wally::WallySigner::AssetDestinations dests = destinations;
+    auto& lbtc_dests = dests[LBTC];
+    uint64_t dest_sum = 0;
+    for (const auto& [addr, amt] : destinations.at(LBTC)) {
+      const uint64_t uamt = static_cast<uint64_t>(amt);
+      if (uamt > std::numeric_limits<uint64_t>::max() - dest_sum) {
+        throw NunchukException(NunchukException::INVALID_PARAMETER,
+                               "LBTC destination amount overflow");
+      }
+      dest_sum += uamt;
+    }
+    if (dest_sum == 0) {
+      throw NunchukException(NunchukException::INVALID_PARAMETER,
+                             "LBTC destination amount must be > 0");
+    }
+    if (fee_sats >= dest_sum) {
+      throw NunchukException(NunchukException::COIN_SELECTION_ERROR,
+                             "Insufficient balance for an asset");
+    }
+    const uint64_t net = dest_sum - fee_sats;
+    uint64_t new_sum = 0;
+    for (auto& [addr, amt] : lbtc_dests) {
+      amt = static_cast<Amount>(mul_div_u64(
+          static_cast<uint64_t>(destinations.at(LBTC).at(addr)), net, dest_sum));
+      if (amt == 0) {
+        throw NunchukException(
+            NunchukException::COIN_SELECTION_ERROR,
+            "Fee subtraction reduced an LBTC output to zero");
+      }
+      new_sum += amt;
+    }
+    if (new_sum < net) {
+      lbtc_dests.begin()->second += net - new_sum;
+    }
+    return dests;
+  };
+
+  auto publish_used_outputs =
+      [&](const wally::WallySigner::AssetDestinations& dests) {
+        if (used_outputs == nullptr) return;
+        used_outputs->clear();
+        for (const auto& [aid, addr_amount] : dests) {
+          for (const auto& [addr, amt] : addr_amount) {
+            (*used_outputs)[aid][addr] = static_cast<Amount>(amt);
+          }
         }
       };
 
   if (subtract_fee_from_amount && targets[LBTC] > 0) {
-    const Amount gross_balance = total_lbtc_balance();
-    if (gross_balance <= 0) {
+    if (total_lbtc_balance() < targets[LBTC]) {
       throw NunchukException(NunchukException::COIN_SELECTION_ERROR,
-                             "No LBTC UTXOs available to pay fee");
+                             "Insufficient balance for an asset");
     }
-    auto lbtc_it = coins_by_asset.find(LBTC);
+    std::vector<size_t> lbtc_sel = select_for_asset(LBTC, targets[LBTC]);
     std::vector<size_t> selected = non_lbtc_selected;
-    selected.insert(selected.end(), lbtc_it->second.begin(),
-                    lbtc_it->second.end());
+    selected.insert(selected.end(), lbtc_sel.begin(), lbtc_sel.end());
     auto inputs = build_inputs(selected);
 
-    wally::WallySigner::AssetDestinations sweep_dests = destinations;
     uint64_t feeSats = 1;
+    wally::WallySigner::AssetDestinations reduced_dests = destinations;
     for (int iter = 0; iter < 20; ++iter) {
-      apply_subtract_fee_lbtc_dests(
-          sweep_dests, static_cast<uint64_t>(gross_balance), feeSats);
+      reduced_dests = apply_subtract_fee_lbtc_dests(feeSats);
       const size_t vsize = wally_signer_->EstimateSignedVsize(
-          inputs, sweep_dests, change_addr, feeSats);
+          inputs, reduced_dests, change_addr, feeSats);
       const uint64_t refined = wally::WallySigner::FeeSatsFromVsizeAndKvBRate(
           vsize, static_cast<uint64_t>(fee_rate));
       if (refined == feeSats) {
         fee_sats = feeSats;
+        publish_used_outputs(reduced_dests);
         if (unsigned_hex != nullptr) {
-          *unsigned_hex = wally_signer_->CreateTx(inputs, sweep_dests,
+          *unsigned_hex = wally_signer_->CreateTx(inputs, reduced_dests,
                                                   change_addr, feeSats);
         }
         return;
@@ -1301,11 +1330,11 @@ void NunchukWalletDb::PrepareLiquidTransaction(
       feeSats = refined;
     }
     fee_sats = feeSats;
+    reduced_dests = apply_subtract_fee_lbtc_dests(feeSats);
+    publish_used_outputs(reduced_dests);
     if (unsigned_hex != nullptr) {
-      apply_subtract_fee_lbtc_dests(
-          sweep_dests, static_cast<uint64_t>(gross_balance), feeSats);
       *unsigned_hex =
-          wally_signer_->CreateTx(inputs, sweep_dests, change_addr, feeSats);
+          wally_signer_->CreateTx(inputs, reduced_dests, change_addr, feeSats);
     }
     return;
   }
@@ -1313,6 +1342,7 @@ void NunchukWalletDb::PrepareLiquidTransaction(
   if (!allow_insufficient_lbtc) {
     auto result = compute_fee_and_inputs(non_lbtc_selected, {});
     fee_sats = result.fee_sats;
+    publish_used_outputs(destinations);
     if (unsigned_hex != nullptr) {
       *unsigned_hex = wally_signer_->CreateTx(result.inputs, destinations,
                                               change_addr, result.fee_sats);
@@ -1332,6 +1362,7 @@ void NunchukWalletDb::PrepareLiquidTransaction(
 
   try {
     fee_sats = compute_fee_and_inputs(non_lbtc_selected, {}).fee_sats;
+    publish_used_outputs(destinations);
     return;
   } catch (const NunchukException& e) {
     if (e.code() != NunchukException::COIN_SELECTION_ERROR) throw;
@@ -1342,6 +1373,7 @@ void NunchukWalletDb::PrepareLiquidTransaction(
                  non_lbtc_selected,
                  {wally_signer_->MakeDummyLbtcUtxo(kEstimateDummyLbtcSats)})
                  .fee_sats;
+  publish_used_outputs(destinations);
 }
 
 Amount NunchukWalletDb::EstimateFeeForLiquidTransaction(
@@ -1360,10 +1392,45 @@ Transaction NunchukWalletDb::CreateLiquidTransaction(
     bool subtract_fee_from_amount) {
   std::string unsigned_hex;
   uint64_t fee_sats = 0;
+  std::map<AssetId, std::map<std::string, Amount>> used_outputs;
   PrepareLiquidTransaction(outputs, fee_rate, /*allow_insufficient_lbtc=*/false,
-                           subtract_fee_from_amount, &unsigned_hex, fee_sats);
+                           subtract_fee_from_amount, &unsigned_hex, fee_sats,
+                           &used_outputs);
   const size_t signed_vsize =
       wally::WallySigner::ComputeSignedVsize(unsigned_hex);
+
+  auto fill_created_outputs =
+      [&](Transaction& created,
+          const std::map<AssetId, std::map<std::string, Amount>>& dests,
+          const std::map<AssetId, std::map<std::string, Amount>>& requested) {
+        Amount sub_amount = 0;
+        for (const auto& [aid, addr_amount] : dests) {
+          for (const auto& [addr, amt] : addr_amount) {
+            const std::string unconf =
+                wally::WallyUtils::GetUnconfidentialAddress(addr);
+            Amount user_amount = amt;
+            auto req_asset = requested.find(aid);
+            if (req_asset != requested.end()) {
+              auto req_addr = req_asset->second.find(addr);
+              if (req_addr != req_asset->second.end()) {
+                user_amount = req_addr->second;
+              }
+            }
+            for (auto& output : created.mutable_outputs()) {
+              if (output.isReceive) continue;
+              const std::string out_unconf =
+                  wally::WallyUtils::GetUnconfidentialAddress(output.address);
+              if (output.address != addr && out_unconf != unconf) continue;
+              output.amount = amt;
+              output.assetId = aid;
+              output.userAmount = user_amount;
+              sub_amount += amt;
+              break;
+            }
+          }
+        }
+        created.set_sub_amount(sub_amount);
+      };
 
   // Persist (optional). When `persist` is false (draft), reconstruct a
   // Transaction object from the unsigned hex without touching the DB.
@@ -1371,6 +1438,28 @@ Transaction NunchukWalletDb::CreateLiquidTransaction(
   if (persist) {
     tx = InsertTransaction(unsigned_hex, /*height=*/-1, /*blocktime=*/0,
                            /*fee=*/Amount(fee_sats), memo, /*change_pos=*/-1);
+    json extra{};
+    extra["subtract"] = subtract_fee_from_amount;
+    extra["fee_rate"] = fee_rate;
+    extra["vsize"] = signed_vsize;
+    json extra_outputs = json::object();
+    for (const auto& [aid, addr_amount] : used_outputs) {
+      for (const auto& [addr, amt] : addr_amount) {
+        extra_outputs[addr] = amt;
+      }
+    }
+    extra["outputs"] = extra_outputs;
+    const std::string extra_str = extra.dump();
+    sqlite3_stmt* stmt;
+    std::string sql =
+        std::string("UPDATE ") + TxTable() + " SET EXTRA = ?1 WHERE ID = ?2;";
+    sqlite3_prepare_v2(db_, sql.c_str(), -1, &stmt, NULL);
+    sqlite3_bind_text(stmt, 1, extra_str.c_str(), extra_str.size(), NULL);
+    sqlite3_bind_text(stmt, 2, tx.get_txid().c_str(), tx.get_txid().size(),
+                      NULL);
+    sqlite3_step(stmt);
+    SQLCHECK(sqlite3_finalize(stmt));
+    txs_cache_[db_file_name_].erase(tx.get_txid());
   } else {
     tx = wally_signer_->GetTransactionFromTx(unsigned_hex, /*height=*/-1);
     tx.set_m(1);
@@ -1381,9 +1470,9 @@ Transaction NunchukWalletDb::CreateLiquidTransaction(
   tx.set_fee_rate(fee_rate);
   tx.set_vsize(static_cast<int>(signed_vsize));
   tx.set_status(TransactionStatus::PENDING_SIGNATURES);
-  tx.set_subtract_fee_from_amount(false);
+  tx.set_subtract_fee_from_amount(subtract_fee_from_amount);
   tx.set_receive(false);
-  tx.set_sub_amount(0);
+  fill_created_outputs(tx, used_outputs, outputs);
   tx.set_signer(wally_signer_->GetMasterFingerprint(), false);
   if (!memo.empty()) tx.set_memo(memo);
   return tx;
@@ -1881,16 +1970,32 @@ void NunchukWalletDb::FillExtra(const std::string& extra,
   }
   if (const auto& outputs = extra_json["outputs"]; outputs.is_object()) {
     auto amounts = outputs;
-    for (const auto& [address, amount] : outputs.items()) {
-      const auto dest = DecodeDestination(address);
-      if (IsValidDestination(dest)) {
-        amounts.emplace(EncodeDestination(dest), amount);
+    if (IsSupportLiquid()) {
+      std::map<std::string, Amount> by_unconf;
+      for (const auto& [address, amount] : outputs.items()) {
+        by_unconf[wally::WallyUtils::GetUnconfidentialAddress(address)] =
+            Amount(amount);
       }
-    }
-    for (auto& output : tx.mutable_outputs()) {
-      const auto& amount = amounts[output.address];
-      if (amount != nullptr) {
-        output.userAmount = Amount(amount);
+      for (auto& output : tx.mutable_outputs()) {
+        const std::string unconf =
+            wally::WallyUtils::GetUnconfidentialAddress(output.address);
+        auto it = by_unconf.find(unconf);
+        if (it == by_unconf.end()) continue;
+        output.userAmount = it->second;
+        if (output.amount == 0) output.amount = it->second;
+      }
+    } else {
+      for (const auto& [address, amount] : outputs.items()) {
+        const auto dest = DecodeDestination(address);
+        if (IsValidDestination(dest)) {
+          amounts.emplace(EncodeDestination(dest), amount);
+        }
+      }
+      for (auto& output : tx.mutable_outputs()) {
+        const auto& amount = amounts[output.address];
+        if (amount != nullptr) {
+          output.userAmount = Amount(amount);
+        }
       }
     }
   }
@@ -1954,21 +2059,31 @@ void NunchukWalletDb::FillSendReceiveData(Transaction& tx) {
       }
     }
     tx.set_receive(is_receive);
-    if (is_receive || send_count != 1) return;
-    AssetId asset_id = asset_amounts.size() == 1
-                           ? wally::WallyUtils::C().LBTC_ASSET_ID
-                           : wally::WallyUtils::C().USDT_ASSET_ID;
-    Amount send_amount = asset_amounts[asset_id];
-    for (auto& output : tx.mutable_outputs()) {
-      if (output.isReceive && output.assetId == asset_id) {
-        send_amount -= output.amount;
+    if (!is_receive && send_count == 1) {
+      AssetId asset_id = asset_amounts.size() == 1
+                             ? wally::WallyUtils::C().LBTC_ASSET_ID
+                             : wally::WallyUtils::C().USDT_ASSET_ID;
+      Amount send_amount = asset_amounts[asset_id];
+      for (auto& output : tx.mutable_outputs()) {
+        if (output.isReceive && output.assetId == asset_id) {
+          send_amount -= output.amount;
+        }
       }
+      if (asset_id == wally::WallyUtils::C().LBTC_ASSET_ID) {
+        send_amount -= tx.get_fee();
+      }
+      if (tx.get_outputs()[send_index].amount == 0) {
+        tx.mutable_outputs()[send_index].amount = send_amount;
+      }
+      tx.mutable_outputs()[send_index].assetId = asset_id;
     }
-    if (asset_id == wally::WallyUtils::C().LBTC_ASSET_ID) {
-      send_amount -= tx.get_fee();
+    if (!is_receive && tx.get_sub_amount() == 0) {
+      Amount sub_amount = 0;
+      for (const auto& output : tx.get_outputs()) {
+        if (!output.isReceive) sub_amount += output.amount;
+      }
+      tx.set_sub_amount(sub_amount);
     }
-    tx.mutable_outputs()[send_index].amount = send_amount;
-    tx.mutable_outputs()[send_index].assetId = asset_id;
     return;
   }
   auto allAddr = GetAllAddressData();

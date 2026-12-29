@@ -305,7 +305,7 @@ class WallySigner {
   }
 
   std::vector<unsigned char> GetBlindingKey(
-      const std::vector<unsigned char>& spk) {
+      const std::vector<unsigned char>& spk) const {
     std::vector<unsigned char> private_blinding_key(EC_PRIVATE_KEY_LEN);
     CHECK_WALLY(wally_asset_blinding_key_to_ec_private_key(
         master_blinding_key_.data(), master_blinding_key_.size(), spk.data(),
@@ -382,66 +382,29 @@ class WallySigner {
         output.isChange = false;
         output.isReceive = false;
         output.vout = static_cast<uint32_t>(vout);
+        if (IsExplicitAsset(txout) && IsExplicitValue(txout)) {
+          uint64_t explicit_value = 0;
+          if (wally_tx_confidential_value_to_satoshi(
+                  txout.value, txout.value_len, &explicit_value) == WALLY_OK) {
+            output.amount = Amount(explicit_value);
+            output.assetId.assign(txout.asset + 1,
+                                  txout.asset + 1 + WALLY_TX_ASSET_TAG_LEN);
+          }
+        }
         rs.add_output(output);
         continue;
       }
-      auto privateBlindingKey = GetBlindingKey(script);
 
-      std::vector<unsigned char> nonce(txout.nonce,
-                                       txout.nonce + txout.nonce_len);
-      std::vector<unsigned char> rangeproof(
-          txout.rangeproof, txout.rangeproof + txout.rangeproof_len);
-      std::vector<unsigned char> asset_commitment(
-          txout.asset, txout.asset + txout.asset_len);
-      std::vector<unsigned char> value_commitment_from_tx(
-          txout.value, txout.value + txout.value_len);
-
-      // Unblind using the output nonce (ephemeral pubkey), rangeproof,
-      // value+asset commitments
-      std::vector<unsigned char> asset_out(ASSET_TAG_LEN);
-      std::vector<unsigned char> abf_out(BLINDING_FACTOR_LEN);
-      std::vector<unsigned char> vbf_out(BLINDING_FACTOR_LEN);
-      uint64_t value_out = 0;
-
-      CHECK_WALLY(wally_asset_unblind(
-          nonce.data(), nonce.size(), privateBlindingKey.data(),
-          privateBlindingKey.size(), rangeproof.data(), rangeproof.size(),
-          value_commitment_from_tx.data(), value_commitment_from_tx.size(),
-          script.data(), script.size(), asset_commitment.data(),
-          asset_commitment.size(), asset_out.data(), asset_out.size(),
-          abf_out.data(), abf_out.size(), vbf_out.data(), vbf_out.size(),
-          &value_out));
-
-      std::vector<unsigned char> asset_id(asset_out.begin(), asset_out.end());
-      std::vector<unsigned char> asset_generator(ASSET_GENERATOR_LEN);
-      CHECK_WALLY(wally_asset_generator_from_bytes(
-          asset_id.data(), asset_id.size(), abf_out.data(), abf_out.size(),
-          asset_generator.data(), asset_generator.size()));
-      if (asset_commitment != asset_generator) {
-        wally_tx_free(tx);
-        throw std::runtime_error(
-            "asset_generator mismatch with asset_commitment");
-      }
-
-      // Recompute and sanity-check value commitment
-      std::vector<unsigned char> recomputed_value_commitment(
-          ASSET_COMMITMENT_LEN);
-      CHECK_WALLY(wally_asset_value_commitment(
-          value_out, vbf_out.data(), vbf_out.size(), asset_generator.data(),
-          asset_generator.size(), recomputed_value_commitment.data(),
-          recomputed_value_commitment.size()));
-      if (value_commitment_from_tx != recomputed_value_commitment) {
-        wally_tx_free(tx);
-        throw std::runtime_error(
-            "value_commitment mismatch: unblind factors don't recompute "
-            "original commitment");
+      DecodedOwnedOutput decoded;
+      if (!TryDecodeOwnedOutput(txout, script, decoded)) {
+        continue;
       }
 
       AddressDetail address_detail = spk_[script];
-      TxOutput output{address_detail.address, Amount(value_out)};
+      TxOutput output{address_detail.address, Amount(decoded.value)};
       output.isChange = address_detail.isChange;
       output.isReceive = true;
-      output.assetId = AssetId(asset_id.begin(), asset_id.end());
+      output.assetId = AssetId(decoded.asset_id.begin(), decoded.asset_id.end());
       output.vout = static_cast<uint32_t>(vout);
       rs.add_output(output);
     }
@@ -525,68 +488,24 @@ class WallySigner {
                                         txout.script + txout.script_len);
       if (!spk_.contains(script)) continue;
       if (!address.empty() && spk_[script].address != address) continue;
-      auto privateBlindingKey = GetBlindingKey(script);
 
-      std::vector<unsigned char> nonce(txout.nonce,
-                                       txout.nonce + txout.nonce_len);
-      std::vector<unsigned char> rangeproof(
-          txout.rangeproof, txout.rangeproof + txout.rangeproof_len);
-      std::vector<unsigned char> asset_commitment(
-          txout.asset, txout.asset + txout.asset_len);
-      std::vector<unsigned char> value_commitment_from_tx(
-          txout.value, txout.value + txout.value_len);
-
-      // Unblind using the output nonce (ephemeral pubkey), rangeproof,
-      // value+asset commitments
-      std::vector<unsigned char> asset_out(ASSET_TAG_LEN);
-      std::vector<unsigned char> abf_out(BLINDING_FACTOR_LEN);
-      std::vector<unsigned char> vbf_out(BLINDING_FACTOR_LEN);
-      uint64_t value_out = 0;
-
-      CHECK_WALLY(wally_asset_unblind(
-          nonce.data(), nonce.size(), privateBlindingKey.data(),
-          privateBlindingKey.size(), rangeproof.data(), rangeproof.size(),
-          value_commitment_from_tx.data(), value_commitment_from_tx.size(),
-          script.data(), script.size(), asset_commitment.data(),
-          asset_commitment.size(), asset_out.data(), asset_out.size(),
-          abf_out.data(), abf_out.size(), vbf_out.data(), vbf_out.size(),
-          &value_out));
-
-      std::vector<unsigned char> asset_id(asset_out.begin(), asset_out.end());
-      std::vector<unsigned char> asset_generator(ASSET_GENERATOR_LEN);
-      CHECK_WALLY(wally_asset_generator_from_bytes(
-          asset_id.data(), asset_id.size(), abf_out.data(), abf_out.size(),
-          asset_generator.data(), asset_generator.size()));
-      if (asset_commitment != asset_generator) {
-        wally_tx_free(tx);
-        throw std::runtime_error(
-            "asset_generator mismatch with asset_commitment");
-      }
-
-      // Recompute and sanity-check value commitment
-      std::vector<unsigned char> recomputed_value_commitment(
-          ASSET_COMMITMENT_LEN);
-      CHECK_WALLY(wally_asset_value_commitment(
-          value_out, vbf_out.data(), vbf_out.size(), asset_generator.data(),
-          asset_generator.size(), recomputed_value_commitment.data(),
-          recomputed_value_commitment.size()));
-      if (value_commitment_from_tx != recomputed_value_commitment) {
-        wally_tx_free(tx);
-        throw std::runtime_error(
-            "value_commitment mismatch: unblind factors don't recompute "
-            "original commitment");
+      DecodedOwnedOutput decoded;
+      if (!TryDecodeOwnedOutput(txout, script, decoded)) {
+        continue;
       }
 
       out.asset_generators_in.insert(out.asset_generators_in.end(),
-                                     asset_generator.begin(),
-                                     asset_generator.end());
-      out.asset_ids_in.insert(out.asset_ids_in.end(), asset_id.begin(),
-                              asset_id.end());
-      out.values_in.push_back(value_out);
-      out.abfs_in.insert(out.abfs_in.end(), abf_out.begin(), abf_out.end());
-      out.vbfs_in.insert(out.vbfs_in.end(), vbf_out.begin(), vbf_out.end());
+                                     decoded.asset_generator.begin(),
+                                     decoded.asset_generator.end());
+      out.asset_ids_in.insert(out.asset_ids_in.end(), decoded.asset_id.begin(),
+                              decoded.asset_id.end());
+      out.values_in.push_back(decoded.value);
+      out.abfs_in.insert(out.abfs_in.end(), decoded.abf.begin(),
+                         decoded.abf.end());
+      out.vbfs_in.insert(out.vbfs_in.end(), decoded.vbf.begin(),
+                         decoded.vbf.end());
       out.script_pubkeys_in.push_back(script);
-      out.value_commitments_in.push_back(value_commitment_from_tx);
+      out.value_commitments_in.push_back(decoded.value_commitment);
       out.vouts_in.push_back(static_cast<uint32_t>(vout));
     }
 
@@ -1291,6 +1210,116 @@ class WallySigner {
     if (lbtc.size() != WALLY_TX_ASSET_TAG_LEN) return false;
     return std::memcmp(txout.asset + 1, lbtc.data(), WALLY_TX_ASSET_TAG_LEN) ==
            0;
+  }
+
+  struct DecodedOwnedOutput {
+    std::vector<unsigned char> asset_id;
+    uint64_t value = 0;
+    std::vector<unsigned char> abf;
+    std::vector<unsigned char> vbf;
+    std::vector<unsigned char> asset_generator;
+    std::vector<unsigned char> value_commitment;
+  };
+
+  static bool IsExplicitAsset(const struct wally_tx_output& txout) {
+    return txout.asset && txout.asset_len == WALLY_TX_ASSET_CT_ASSET_LEN &&
+           txout.asset[0] == WALLY_TX_ASSET_CT_EXPLICIT_PREFIX;
+  }
+
+  static bool IsExplicitValue(const struct wally_tx_output& txout) {
+    return txout.value &&
+           txout.value_len == WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN &&
+           txout.value[0] == WALLY_TX_ASSET_CT_EXPLICIT_PREFIX;
+  }
+
+  // Decode a wallet-owned output. Explicit asset+value are read directly.
+  // Confidential outputs are unblinded. Failures return false so a single
+  // unreadable or hostile output cannot abort parsing of the whole tx.
+  bool TryDecodeOwnedOutput(const struct wally_tx_output& txout,
+                            const std::vector<unsigned char>& script,
+                            DecodedOwnedOutput& out) const {
+    out = {};
+    if (txout.value && txout.value_len > 0) {
+      out.value_commitment.assign(txout.value, txout.value + txout.value_len);
+    }
+
+    if (IsExplicitAsset(txout) && IsExplicitValue(txout)) {
+      out.asset_id.assign(txout.asset + 1,
+                          txout.asset + 1 + WALLY_TX_ASSET_TAG_LEN);
+      if (wally_tx_confidential_value_to_satoshi(txout.value, txout.value_len,
+                                                 &out.value) != WALLY_OK) {
+        return false;
+      }
+      out.abf.assign(BLINDING_FACTOR_LEN, 0);
+      out.vbf.assign(BLINDING_FACTOR_LEN, 0);
+      out.asset_generator.resize(ASSET_GENERATOR_LEN);
+      return wally_asset_generator_from_bytes(
+                 out.asset_id.data(), out.asset_id.size(), out.abf.data(),
+                 out.abf.size(), out.asset_generator.data(),
+                 out.asset_generator.size()) == WALLY_OK;
+    }
+
+    if (!txout.nonce || txout.nonce_len == 0 || !txout.rangeproof ||
+        txout.rangeproof_len == 0 || !txout.asset || txout.asset_len == 0 ||
+        !txout.value || txout.value_len == 0) {
+      return false;
+    }
+
+    std::vector<unsigned char> privateBlindingKey;
+    try {
+      privateBlindingKey = GetBlindingKey(script);
+    } catch (const std::exception&) {
+      return false;
+    }
+
+    std::vector<unsigned char> nonce(txout.nonce,
+                                     txout.nonce + txout.nonce_len);
+    std::vector<unsigned char> rangeproof(
+        txout.rangeproof, txout.rangeproof + txout.rangeproof_len);
+    std::vector<unsigned char> asset_commitment(txout.asset,
+                                                txout.asset + txout.asset_len);
+    std::vector<unsigned char> value_commitment_from_tx(
+        txout.value, txout.value + txout.value_len);
+
+    std::vector<unsigned char> asset_out(ASSET_TAG_LEN);
+    std::vector<unsigned char> abf_out(BLINDING_FACTOR_LEN);
+    std::vector<unsigned char> vbf_out(BLINDING_FACTOR_LEN);
+    uint64_t value_out = 0;
+    if (wally_asset_unblind(
+            nonce.data(), nonce.size(), privateBlindingKey.data(),
+            privateBlindingKey.size(), rangeproof.data(), rangeproof.size(),
+            value_commitment_from_tx.data(), value_commitment_from_tx.size(),
+            script.data(), script.size(), asset_commitment.data(),
+            asset_commitment.size(), asset_out.data(), asset_out.size(),
+            abf_out.data(), abf_out.size(), vbf_out.data(), vbf_out.size(),
+            &value_out) != WALLY_OK) {
+      return false;
+    }
+
+    std::vector<unsigned char> asset_generator(ASSET_GENERATOR_LEN);
+    if (wally_asset_generator_from_bytes(
+            asset_out.data(), asset_out.size(), abf_out.data(), abf_out.size(),
+            asset_generator.data(), asset_generator.size()) != WALLY_OK) {
+      return false;
+    }
+    if (asset_commitment != asset_generator) return false;
+
+    std::vector<unsigned char> recomputed_value_commitment(ASSET_COMMITMENT_LEN);
+    if (wally_asset_value_commitment(
+            value_out, vbf_out.data(), vbf_out.size(), asset_generator.data(),
+            asset_generator.size(), recomputed_value_commitment.data(),
+            recomputed_value_commitment.size()) != WALLY_OK) {
+      return false;
+    }
+    if (value_commitment_from_tx != recomputed_value_commitment) return false;
+
+    out.asset_id = std::move(asset_out);
+    out.value = value_out;
+    out.abf = std::move(abf_out);
+    out.vbf = std::move(vbf_out);
+    out.asset_generator = std::move(asset_generator);
+    out.value_commitment = std::move(value_commitment_from_tx);
+    return true;
   }
 
   // Vsize of an on-wire tx (witness already present). Applies Elements

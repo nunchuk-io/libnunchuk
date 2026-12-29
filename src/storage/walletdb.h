@@ -210,7 +210,8 @@ class NunchukWalletDb : public NunchukDb {
   void PrepareLiquidTransaction(
       const std::map<AssetId, std::map<std::string, Amount>> &outputs,
       Amount fee_rate, bool allow_insufficient_lbtc, bool subtract_fee_from_amount,
-      std::string *unsigned_hex, uint64_t &fee_sats);
+      std::string *unsigned_hex, uint64_t &fee_sats,
+      std::map<AssetId, std::map<std::string, Amount>> *used_outputs = nullptr);
 
   static std::map<std::string, std::map<std::string, AddressData>> addr_cache_;
   static std::map<std::string, std::vector<SingleSigner>> signer_cache_;
