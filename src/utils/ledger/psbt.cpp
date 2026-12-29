@@ -505,6 +505,7 @@ LedgerPsbtCommitment PreparePsbtSigningContext(
     LedgerContinuationContext& context,
     const std::string& psbt) {
   const auto core_psbt = DecodePsbt(psbt);
+  RejectNonDefaultSighash(core_psbt);
   auto parsed = NormalizePsbt(ParsePsbt(core_psbt), core_psbt);
 
   const auto global_map = BuildLedgerMerkleMap(parsed.global_map);

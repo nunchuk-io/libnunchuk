@@ -37,6 +37,7 @@
 #include <utils/json.hpp>
 #include <utils/loguru.hpp>
 #include <utils/errorutils.hpp>
+#include <utils/txutils.hpp>
 
 using json = nlohmann::json;
 namespace bp = boost::process;
@@ -237,6 +238,7 @@ std::string HWIService::GetMasterFingerprint(const Device &device) const {
 std::string HWIService::SignTx(const Device &device,
                                const std::string &base64_psbt) const {
   ValidateDevice(device);
+  RejectNonDefaultSighash(DecodePsbt(base64_psbt));
   std::vector<std::string> cmd_args =
       PrependDeviceID({"signtx", base64_psbt}, device);
   json rs = ParseResponse(RunCmd(cmd_args));
@@ -246,6 +248,7 @@ std::string HWIService::SignTx(const Device &device,
 std::string HWIService::SignTx(const Wallet &wallet, const Device &device,
                                const std::string &base64_psbt) const {
   ValidateDevice(device);
+  RejectNonDefaultSighash(DecodePsbt(base64_psbt));
   std::vector<std::string> sign_args =
       PrependDeviceID({"signtx", base64_psbt}, device);
 
