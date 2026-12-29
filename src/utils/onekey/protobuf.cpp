@@ -377,7 +377,7 @@ Bytes Encode(uint16_t type, const json& data) {
       SetString(message.coin_name, data.at("coin_name"));
       message.version = data.at("version");
       message.lock_time = data.at("locktime");
-      message.serialize = false;
+      message.serialize = data.value("serialize", false);
       return EncodeMessage(nunchuk_onekey_SignTx_fields, &message);
     }
     case TX_ACK:

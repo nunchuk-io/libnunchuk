@@ -13,6 +13,7 @@
 #include <support/cleanse.h>
 #include <util/strencodings.h>
 #include <util/string.h>
+#include "utils/bitbox/bitcoin.hpp"
 #include "utils/onekey/bitcoin.hpp"
 #include "utils/onekey/protobuf.hpp"
 
@@ -703,6 +704,15 @@ OneKeyStep OneKeySession::continueWallet() {
     phase_ = Phase::RAW_PSBT;
     return send(proto::SIGN_PSBT, {{"psbt", prepared_->raw_psbt},
                                    {"coin_name", CoinName(chain_)}});
+  }
+  // Before 3.18.0, Classic firmware only includes ECDSA signatures in
+  // TxRequest when it also serializes the transaction.
+  if (wallet_->get_address_type() != AddressType::TAPROOT &&
+      (device_info_.model == OneKeyModel::CLASSIC ||
+       device_info_.model == OneKeyModel::CLASSIC1S ||
+       device_info_.model == OneKeyModel::CLASSIC1S_PURE) &&
+      bitbox::FirmwareBefore(device_info_.firmware_version, 3, 18, 0)) {
+    prepared_->transaction["serialize"] = true;
   }
   phase_ = Phase::TX;
   signatures_.resize(prepared_->transaction.at("inputs").size());
